@@ -89,6 +89,7 @@ export { OverseerDurableObject, GatekeeperLoopback, GatekeeperHookLoopback,
 
 // Re-export the loopback that applies the workspace's fetch policy.
 export { FetchLoopback };
+export { ModelRunner } from "./model-runner.js";
 
 // Re-export the verifier the Workshop mints for its built-in connections' observers.
 export { KernelObserverVerifier } from "./observer-ledger";
