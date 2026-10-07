@@ -58,6 +58,7 @@ export const PROVIDER_NAMES: Record<AiModelProvider, string> = {
   cloudflare: 'Cloudflare Workers AI',
   ollama: 'Ollama',
   'cloudflare-auto-router': 'AI Gateway Auto Router',
+  semantyka: 'Семантика',
 }
 
 /** Where Ollama runs on the user’s own machine, unless they moved it. */
@@ -71,11 +72,13 @@ export const userModelsAllowed = (info: AiGatewayInfo) => !info.enabled || info.
 
 /**
  * The providers a model can be added under. The Auto Router's one model is the deployment's alone,
- * and with AI Gateway only the providers it enables can be used.
+ * Semantyka runs only on a gateway deployment's endpoint, and with AI Gateway only the providers it
+ * enables can be used.
  */
 export const providerChoices = (info: AiGatewayInfo): AiModelProvider[] =>
   (Object.keys(SUGGESTED_MODELS) as AiModelProvider[]).filter((provider) =>
-    provider !== 'cloudflare-auto-router' && (!info.enabled || info.enabledProviders.includes(provider)))
+    provider !== 'cloudflare-auto-router' && (provider !== 'semantyka' || info.enabled) &&
+    (!info.enabled || info.enabledProviders.includes(provider)))
 
 /**
  * The models the Workshop knows of a provider, offered by name, that can chat. None with AI
