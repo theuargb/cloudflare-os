@@ -7,6 +7,8 @@ const previewAdminSettings = {
   snapshotSharingEnabled: true,
   adminWorkspaceAccess: { effective: 'metadata', chosen: 'metadata', max: 'metadata' } as const,
   adminAuditRetentionDays: { effective: 365, chosen: 365, min: 90 },
+  voiceModeEnabled: false,
+  voiceModeReady: false,
   siteName: '',
   instanceInstructions: 'ACME Corp is a logistics company. Prefer metric units.',
   announcement: '',

@@ -948,6 +948,25 @@ export type DeviceSessionHandoffStart = {
   ticket: string;
 };
 
+/** The longest a voice-mode call runs, in ms. */
+export const MAX_VOICE_CALL_MS = 30 * 60_000;
+
+/**
+ * The one function a voice-mode session's realtime model calls: `{ request: string }` asks the
+ * chat agent, whose answer the client returns as the call's output (see `startVoiceSession`).
+ */
+export const VOICE_AGENT_TOOL = "ask_agent";
+
+/** What `AuthenticatedApi.startVoiceSession()` returns. */
+export type VoiceSessionGrant = {
+  /**
+   * Ephemeral OpenAI key for one realtime session: post the WebRTC SDP offer to
+   * `https://api.openai.com/v1/realtime/calls` with it as the bearer token. It expires in a minute
+   * and works for nothing else.
+   */
+  clientSecret: string;
+};
+
 /**
  * Top-level API exposed to the user after they have authenticated, from which they reach their
  * workspaces and the gadgets in them.
@@ -1197,6 +1216,15 @@ export interface AuthenticatedApi extends RpcTarget {
    * Accepts any user ID so that other users' avatars can be displayed (e.g. in chat).
    */
   getAvatar(userId: string): Promise<Uint8Array | null>;
+
+  /**
+   * Start a voice-mode session: mints an ephemeral key for an OpenAI realtime session through the
+   * deployment's AI Gateway. The session is configured here (model, voice, instructions, captions
+   * in `language`, a BCP-47 tag such as "uk") with the single function `VOICE_AGENT_TOOL`, which
+   * the client fulfils by asking the chat agent. Audio flows between the browser and OpenAI; nothing
+   * is stored. Throws unless `ServerConfig.voiceModeEnabled`.
+   */
+  startVoiceSession(language: string): Promise<VoiceSessionGrant>;
 
   /**
    * Open an existing workspace, or join one shared with you by redeeming its share link's key.
@@ -1866,6 +1894,10 @@ export type AdminSettingsView = {
      * positive whole number. */
     min: number;
   };
+  /** Whether users may talk with the agent in voice mode (see AdminApi.setVoiceModeEnabled). */
+  voiceModeEnabled: boolean;
+  /** Whether the deployment's AI Gateway serves OpenAI, whose realtime model voice mode talks with. */
+  voiceModeReady: boolean;
   /** Site name shown next to the top-bar logo ("" falls back to DEFAULT_SITE_NAME). */
   siteName: string;
   /** Custom deployment logo, or undefined to use the default Cloudflare OS mark. */
@@ -2216,7 +2248,7 @@ export type AdminUserMethod = typeof ADMIN_USER_METHODS[number];
  * tests, and checkForUpdates.
  */
 export const ADMIN_SETTING_METHODS = [
-  "setSignupsEnabled", "setUserSearchEnabled", "setSiteName", "setSiteLogo",
+  "setSignupsEnabled", "setUserSearchEnabled", "setVoiceModeEnabled", "setSiteName", "setSiteLogo",
   "setInstanceInstructions", "setResourceEnabled", "setGatekeeperMode", "setAnnouncement",
   "setBanner", "setAccentColor", "setBlueprintFeatured", "promoteFormat", "removeFormat",
   "updateFormat", "setFormatOrder", "setGatewayModelMode", "addGatewayModel",
@@ -2540,6 +2572,12 @@ export interface AdminApi {
    * carries SNAPSHOT_SHARING_ERROR_CODES.disabled.
    */
   setSnapshotSharingEnabled(enabled: boolean): Promise<void>;
+
+  /**
+   * Turn voice mode on or off (off by default). It takes effect only while the deployment's AI
+   * Gateway serves OpenAI (`AdminSettingsView.voiceModeReady`).
+   */
+  setVoiceModeEnabled(enabled: boolean): Promise<void>;
 
   /**
    * Set the site name shown next to the top-bar logo. Pass "" to reset to DEFAULT_SITE_NAME.
@@ -3635,6 +3673,12 @@ export type ServerConfig = {
    * AdminApi.setSnapshotSharingEnabled). When false the share UI offers only live use.
    */
   snapshotSharingEnabled: boolean;
+
+  /**
+   * Whether users may talk with the agent in voice mode: an admin turned it on and the
+   * deployment's AI Gateway serves OpenAI. The chat composer offers it only when true.
+   */
+  voiceModeEnabled: boolean;
 
   /**
    * Site name shown next to the top-bar logo (admin-configurable). Empty falls back to
@@ -5874,7 +5918,7 @@ export type AiChatMetadata = {
    * AiChatMessageBody.focus).
    */
   queuedSteers?: {text: string, author: AiChatAuthorInfo,
-                  focus?: MessageFocus & {gadgetTitle: string}}[];
+                  focus?: MessageFocus & {gadgetTitle: string}, spoken?: true}[];
 
   /**
    * True when notifications default off until each user's first participation. Absent on
@@ -6404,6 +6448,12 @@ export type AiChatMessageBody = {
    * admin's write), when the agent next runs.
    */
   steered?: true;
+
+  /**
+   * Sent by the voice-mode assistant on the user's behalf; the agent is told its reply is retold
+   * aloud.
+   */
+  spoken?: true;
 } | {
   /**
    * A slash command exactly as requested by the client, retained for display and never included in
@@ -7240,6 +7290,12 @@ export type ChatMessageOptions = {
    * is not added to the chat's env. A slash-command request cannot carry one.
    */
   focus?: MessageFocus;
+
+  /**
+   * Marks the message as sent by the voice-mode assistant (see `AiChatMessageBody.spoken`); a
+   * steer keeps it.
+   */
+  spoken?: boolean;
 };
 
 /** What the user was focused on when they sent a chat message. */
