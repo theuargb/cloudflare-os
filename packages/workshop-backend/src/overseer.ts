@@ -10584,7 +10584,7 @@ class OverseerImpl implements AgentHooks {
       formats: MessageFormatRef[] | undefined,
       focus: MessageFocus | undefined,
       scratchWorktree?: PreparedScratchWorktree,
-      attachmentSourceCommit?: string): void {
+      attachmentSourceCommit?: string, spoken?: boolean): void {
     this.#validateCapsules(chatId, capsules);
     let stampedFocus = this.#stampFocus(chatId, focus);
     // Format references describe the text the user wrote, which for a slash command is its
@@ -10642,6 +10642,7 @@ class OverseerImpl implements AgentHooks {
       attachments,
       formats,
       focus: stampedFocus,
+      ...(spoken ? {spoken: true} : {}),
     });
   }
 
@@ -10650,7 +10651,7 @@ class OverseerImpl implements AgentHooks {
     userMeta: UserChatContext,
     initialMessage: string | SlashCommandRequest,
     mode: ChatMode,
-    {capsules, attachments, formats, focus}: ChatMessageOptions = {},
+    {capsules, attachments, formats, focus, spoken}: ChatMessageOptions = {},
   ): Promise<number> {
     if (typeof initialMessage !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
@@ -10685,7 +10686,7 @@ class OverseerImpl implements AgentHooks {
 
       this.#commitPreparedChatMessage(
           chatId, timestamp, userMeta.profile, prepared, capsules, canonicalAttachments, formats,
-          focus, scratchWorktree, scratchWorktree?.commitId);
+          focus, scratchWorktree, scratchWorktree?.commitId, spoken);
     });
 
     if (prepared.message !== undefined && userMeta.aiModel) {
@@ -10716,7 +10717,7 @@ class OverseerImpl implements AgentHooks {
   // queue to whoever stopped it. Returns whether `message` was queued.
   steerRunningTurn(chatId: number, userId: string, author: AiChatAuthorInfo,
                    message: string | SlashCommandRequest,
-                   {capsules, attachments, formats, focus}: ChatMessageOptions = {}): boolean {
+                   {capsules, attachments, formats, focus, spoken}: ChatMessageOptions = {}): boolean {
     const isPlainTextMessage = typeof message === "string" && message.trim() !== "" &&
         !capsules?.length && !attachments?.length && !formats?.length;
     const turnTakesSteers = this.#runningAgents.has(chatId) &&
@@ -10724,7 +10725,10 @@ class OverseerImpl implements AgentHooks {
     if (!isPlainTextMessage || !turnTakesSteers) return false;
     let stampedFocus = this.#stampFocus(chatId, focus);
     let meta = this.getChatMetaOrThrow(chatId);
-    meta.queuedSteers = [...meta.queuedSteers ?? [], {text: message, author, focus: stampedFocus}];
+    meta.queuedSteers = [
+      ...meta.queuedSteers ?? [],
+      {text: message, author, focus: stampedFocus, ...(spoken ? {spoken: true} : {})},
+    ];
     meta.lastActive = this.getChatTimestamp();
     this.storage.chatMeta.put(meta);
     this.recordGadgetAnalytics({
@@ -10741,7 +10745,7 @@ class OverseerImpl implements AgentHooks {
     userMeta: UserChatContext,
     chatId: number,
     message: string | SlashCommandRequest,
-    {capsules, attachments, formats, focus}: ChatMessageOptions = {},
+    {capsules, attachments, formats, focus, spoken}: ChatMessageOptions = {},
   ): Promise<void> {
     if (typeof message !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
@@ -10792,7 +10796,7 @@ class OverseerImpl implements AgentHooks {
         this.storage.chatMeta.put(meta);
         this.#commitPreparedChatMessage(
             chatId, meta.lastActive, userMeta.profile, prepared, capsules, canonicalAttachments,
-            formats, focus, preparedScratchWorktree, attachmentSourceCommit);
+            formats, focus, preparedScratchWorktree, attachmentSourceCommit, spoken);
         if (scratchWorktree && attachmentFiles.size) {
           this.#appendWorkspaceAttachments(chatId, scratchWorktree, attachmentChanges, userMeta.profile);
         }
@@ -10885,7 +10889,7 @@ class OverseerImpl implements AgentHooks {
   // the messages before the metadata, as subscribeToChat's catch-up delivers them.
   #logQueuedSteers(meta: StoredChatMetadata, steered: boolean, count?: number): Steer[] {
     let queued = meta.queuedSteers ?? [];
-    let steers = queued.slice(0, count).map(({text, author, focus}) => {
+    let steers = queued.slice(0, count).map(({text, author, focus, spoken}) => {
       this.storage.chats.put({
         chatId: meta.id,
         sequence: this.nextChatSequence(meta.id),
@@ -10895,8 +10899,9 @@ class OverseerImpl implements AgentHooks {
         message: text,
         focus,
         ...(steered ? {steered: true} : {}),
+        ...(spoken ? {spoken: true} : {}),
       });
-      return {text, focus};
+      return {text, focus, spoken};
     });
     if (steers.length < queued.length) meta.queuedSteers = queued.slice(steers.length);
     else delete meta.queuedSteers;

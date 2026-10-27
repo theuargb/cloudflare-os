@@ -26,6 +26,7 @@ import { NativeAppBridge } from '../features/native-app/NativeAppBridge'
 import { PageUpdateNotice } from '../features/stale-session/PageUpdateNotice'
 import { ReportFeedbackProvider } from '../features/feedback-reports/ReportFeedbackHost'
 import { useWorkspaceId } from '../workspaceUrlIds'
+import { VoiceCallProvider } from '../features/voice/VoiceCallProvider'
 
 export const Route = createRootRoute({
   component: RootComponent,
@@ -144,10 +145,12 @@ function RootComponent() {
               <PageUpdateNotice />
               <ExpiredAccountsProvider authenticatedApi={authenticatedApi}>
                 <ReportFeedbackProvider>
+                  <VoiceCallProvider>
                   <AuthenticatedShell
                     authenticatedApi={authenticatedApi}
                     isWorkspaceEditor={isWorkspaceEditor}
                   />
+                  </VoiceCallProvider>
                 </ReportFeedbackProvider>
               </ExpiredAccountsProvider>
             </UnreadStateBridge>

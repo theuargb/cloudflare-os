@@ -80,7 +80,7 @@ it.each([
   } satisfies AdminResourceVendor
   const settings: AdminSettingsView = {
     superAdmin: false,
-    signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, siteName: '',
+    signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, voiceModeEnabled: false, voiceModeReady: false, siteName: '',
     instanceInstructions: '',
     announcement: '', banner: { text: '', color: 'neutral' }, accentColor: '', formats: [],
     restrictedWebFetchHosts: [], restrictedWebFetchApprovals: false,
@@ -127,7 +127,7 @@ it('turns the admin connection on and off from its row, which has no resource ty
     enabled: false, autoProvisions: false, resources: [] } satisfies AdminResourceVendor
   const settings: AdminSettingsView = {
     superAdmin: false,
-    signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, siteName: '',
+    signupsEnabled: true, userSearchEnabled: false, snapshotSharingEnabled: true, voiceModeEnabled: false, voiceModeReady: false, siteName: '',
     instanceInstructions: '',
     announcement: '', banner: { text: '', color: 'neutral' }, accentColor: '', formats: [],
     restrictedWebFetchHosts: [], restrictedWebFetchApprovals: false,
@@ -169,6 +169,8 @@ const settingsView = (overrides: Partial<AdminSettingsView> = {}): AdminSettings
   signupsEnabled: true,
   userSearchEnabled: false,
   snapshotSharingEnabled: true,
+  voiceModeEnabled: false,
+  voiceModeReady: false,
   adminWorkspaceAccess: { effective: 'metadata', chosen: 'metadata', max: 'metadata' },
   adminAuditRetentionDays: { effective: 90, chosen: 90, min: 90 },
   feedbackReportRetentionDays: { effective: 90, chosen: 90, min: 90 },
