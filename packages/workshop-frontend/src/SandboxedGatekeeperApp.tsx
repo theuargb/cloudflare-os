@@ -17,6 +17,7 @@ import { sanitizeTour, type Tour } from "@gadgets/workshop-shared/tour";
 import { locateInFrame } from "./features/tour/frameTarget";
 import { dropAppTours, requestTour } from "./features/tour/tourStore";
 import { sanitizeAppSectionNav, type GatekeeperAppSectionNavReceiver } from '@gadgets/workshop-shared/app-host'
+import { isAppTopbarAnchor, sanitizeAppTopbar, type AppTopbarAction, type GatekeeperAppTopbarReceiver } from '@gadgets/workshop-shared/app-host'
 import { openCommandPalette } from './components/AppShell/commandPaletteBus'
 import { createRateLimitedCapability } from './rateLimitedCapability'
 import { useTheme } from './ThemeContext'
@@ -40,6 +41,7 @@ import {
   setAppSectionNavReceiver,
 } from './features/app-section-nav/sectionNavStore'
 import { attachAppPreload, detachAppPreload } from './features/app-preload/appPreload'
+import { attachAppTopbar, detachAppTopbar, publishAppTopbar } from './features/app-topbar/topbarStore'
 
 // The content-pane rect, in viewport coordinates, that the app pins its page to while the iframe
 // is full-viewport.
@@ -158,6 +160,8 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
   #tourLocator: RpcStub<GatekeeperAppTourLocator> | null = null;
   readonly #appId: string
   #sectionNavReceiver: RpcStub<GatekeeperAppSectionNavReceiver> | null = null
+  #topbarReceiver: RpcStub<GatekeeperAppTopbarReceiver> | null = null
+  readonly #frame: () => HTMLIFrameElement | null
   #presenting = false
   #theme: GatekeeperAppTheme
   #themeReceiver: RpcStub<GatekeeperAppThemeReceiver> | null = null
@@ -185,6 +189,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     routing: AppRouting,
     startTour: StartTour,
     appId: string,
+    frame: () => HTMLIFrameElement | null,
   ) {
     super()
     this.#theme = theme
@@ -207,6 +212,8 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     this.#startTour = startTour;
     this.#appId = appId
     attachAppSectionNav(appId, this)
+    this.#frame = frame
+    attachAppTopbar(appId, this, (id, action, trigger) => this.#activateTopbar(id, action, trigger))
   }
 
   get ui(): RpcStub<RpcTarget> {
@@ -390,6 +397,33 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     publishAppSectionNav(this.#appId, this, sanitizeAppSectionNav(nav), this.#route)
   }
 
+  // The app registers for uses of its topbar controls.
+  subscribeTopbar(receiver: RpcStub<GatekeeperAppTopbarReceiver>): void {
+    this.#topbarReceiver?.[Symbol.dispose]?.()
+    this.#topbarReceiver = receiver.dup()
+  }
+
+  // The open screen's topbar controls, validated here (the app is untrusted).
+  setTopbar(controls: unknown): void {
+    publishAppTopbar(this.#appId, this, sanitizeAppTopbar(controls))
+  }
+
+  // A topbar trigger was used: tell the app where it is in the frame, so the app's picker opens right
+  // under it. An opening picker takes the keyboard (focus moves into the frame).
+  #activateTopbar(id: string, action: AppTopbarAction, trigger: DOMRect) {
+    const frame = this.#frame()
+    const receiver = this.#topbarReceiver
+    if (!frame || !receiver) return
+    const anchor = { left: trigger.left - frame.getBoundingClientRect().left, width: trigger.width }
+    if (!isAppTopbarAnchor(anchor)) return
+    if (action === 'open') frame.focus()
+    try {
+      Promise.resolve(receiver.activateTopbarControl(id, action, anchor)).catch(() => {})
+    } catch {
+      // The frame is gone; its session teardown detaches the controls.
+    }
+  }
+
   // Keystrokes inside the iframe never reach the Workshop, so the app forwards ⌘K here.
   openSearch(): void {
     openCommandPalette()
@@ -459,6 +493,9 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     this.#routeReceiver = null
     detachAppSectionNav(this.#appId, this)
     detachAppPreload(this.#appId, this)
+    detachAppTopbar(this.#appId, this)
+    this.#topbarReceiver?.[Symbol.dispose]?.()
+    this.#topbarReceiver = null
     this.#sectionNavReceiver?.[Symbol.dispose]?.()
     this.#sectionNavReceiver = null
     this.suspendPresentation()
@@ -659,6 +696,7 @@ export default function SandboxedGatekeeperApp({ frame, gatekeeperVendorId, rout
             locateFrame: (anchor, reveal) => locateInFrame(locator, iframeRef.current, anchor, reveal),
           }),
         gatekeeperVendorId,
+        () => iframeRef.current,
       )
       hostRef.current = host
       sessionRef.current = newMessagePortRpcSession(port, host)

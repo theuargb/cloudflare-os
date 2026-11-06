@@ -139,6 +139,41 @@ export interface GatekeeperAppSectionNavReceiver extends RpcTarget {
   selectSection(id: string): void;
 }
 
+/** Icons the Workshop draws for an app's topbar controls (AppTopbarControl.icon). */
+export type AppTopbarIcon = "calendar" | "organization";
+
+/**
+ * A context control of the open screen shown in the Workshop topbar, before the inbox (the period,
+ * the organization): the host draws a compact trigger (its label hides on narrow screens, leaving
+ * the icon) and `stepper` arrows; the app draws the picker itself, in its frame right under the
+ * trigger. `open` is the app's picker state (the host marks the trigger and closes it on outside clicks).
+ */
+export type AppTopbarControl = {
+  id: string;
+  icon: AppTopbarIcon;
+  label: string;
+  /** Accessible name and tooltip (e.g. "Period"). */
+  title: string;
+  stepper?: boolean;
+  open?: boolean;
+};
+
+/** Where a topbar trigger is, in the frame's viewport px (the frame starts right under the topbar). */
+export type AppTopbarAnchor = { left: number; width: number };
+
+/**
+ * What the user did with a topbar control: toggle its picker, or step it (`stepper`). The Workshop
+ * sends these constants, never inline literals: its build-time locale map rewrites string literals in
+ * its own sources ("close" is a UI word), while this package is not translated.
+ */
+export const APP_TOPBAR_ACTION = { open: "open", close: "close", previous: "previous", next: "next" } as const;
+export type AppTopbarAction = (typeof APP_TOPBAR_ACTION)[keyof typeof APP_TOPBAR_ACTION];
+
+/** Frame side of the topbar controls. */
+export interface GatekeeperAppTopbarReceiver extends RpcTarget {
+  activateTopbarControl(id: string, action: AppTopbarAction, anchor: AppTopbarAnchor): void;
+}
+
 /** A gatekeeper app id: the lowercased suffix of its GATEKEEPER_<NAME> binding. */
 export function isAppId(appId: unknown): appId is string {
   return typeof appId === "string" && /^[a-z0-9_]{1,64}$/.test(appId);
@@ -192,6 +227,10 @@ export interface GatekeeperAppHost extends RpcTarget {
   subscribeSectionNav(receiver: RpcStub<GatekeeperAppSectionNavReceiver>): void;
   /** Publish the open screen's navigation (null = none); the Workshop validates and caps it. */
   setSectionNav(nav: AppSectionNav | null): void;
+  /** Register for the use of the app's topbar controls (see AppTopbarControl). */
+  subscribeTopbar(receiver: RpcStub<GatekeeperAppTopbarReceiver>): void;
+  /** Publish the open screen's topbar controls, in display order (empty = none); the Workshop validates and caps them. */
+  setTopbar(controls: AppTopbarControl[]): void;
   /** Reload the Workshop page: the frame cannot reload itself (a second handshake ends its session). Apps call it from a user click. */
   reloadPage(): void;
   /**
@@ -599,4 +638,33 @@ export function sanitizeAppSectionNav(raw: unknown): AppSectionNav | null {
   let result: AppSectionNav = { sections: keptSections, active };
   if (typeof module === "string" && NAV_ID.test(module)) result.module = module;
   return result;
+}
+
+const MAX_TOPBAR_CONTROLS = 4;
+const MAX_TOPBAR_LABEL = 64;
+const TOPBAR_ICONS: Record<AppTopbarIcon, true> = { calendar: true, organization: true };
+
+/** Keep the well-formed topbar controls of an untrusted app (known icon, labels trimmed and capped), capped. */
+export function sanitizeAppTopbar(raw: unknown): AppTopbarControl[] {
+  return navItems(raw, MAX_TOPBAR_CONTROLS, (_id, _label, _count, item) => item)
+    .filter((item) => typeof item.icon === "string" && Object.hasOwn(TOPBAR_ICONS, item.icon))
+    .map((item) => {
+      let label = String(item.label).trim().slice(0, MAX_TOPBAR_LABEL);
+      let title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, MAX_TOPBAR_LABEL) : label;
+      return {
+        id: item.id as string,
+        icon: item.icon as AppTopbarIcon,
+        label,
+        title,
+        stepper: item.stepper === true,
+        open: item.open === true,
+      };
+    });
+}
+
+/** A well-formed trigger position (finite px, positive width). */
+export function isAppTopbarAnchor(raw: unknown): raw is AppTopbarAnchor {
+  if (typeof raw !== "object" || raw === null) return false;
+  let { left, width } = raw as Record<string, unknown>;
+  return typeof left === "number" && Number.isFinite(left) && typeof width === "number" && Number.isFinite(width) && width > 0;
 }
