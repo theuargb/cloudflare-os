@@ -231,6 +231,8 @@ export interface GatekeeperAppHost extends RpcTarget {
   subscribeTopbar(receiver: RpcStub<GatekeeperAppTopbarReceiver>): void;
   /** Publish the open screen's topbar controls, in display order (empty = none); the Workshop validates and caps them. */
   setTopbar(controls: AppTopbarControl[]): void;
+  /** Name the open screen for the browser tab (null = none: the Workshop shows the app's own name); validated and capped by the host. */
+  setTitle(title: string | null): void;
   /** Reload the Workshop page: the frame cannot reload itself (a second handshake ends its session). Apps call it from a user click. */
   reloadPage(): void;
   /**
@@ -656,6 +658,15 @@ export function sanitizeAppSectionNav(raw: unknown): AppSectionNav | null {
   let result: AppSectionNav = { sections: keptSections, active };
   if (typeof module === "string" && NAV_ID.test(module)) result.module = module;
   return result;
+}
+
+const MAX_APP_TITLE = 120;
+
+/** A well-formed screen title from an untrusted app: whitespace collapsed, trimmed, capped; anything else (or empty) is null. */
+export function sanitizeAppTitle(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const title = raw.replace(/\s+/g, " ").trim().slice(0, MAX_APP_TITLE);
+  return title || null;
 }
 
 const MAX_TOPBAR_CONTROLS = 4;

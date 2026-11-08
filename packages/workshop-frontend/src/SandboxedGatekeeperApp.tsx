@@ -16,7 +16,7 @@ import type { GatekeeperAppHost, GatekeeperAppTourLocator } from '@gadgets/works
 import { sanitizeTour, type Tour } from "@gadgets/workshop-shared/tour";
 import { locateInFrame } from "./features/tour/frameTarget";
 import { dropAppTours, requestTour } from "./features/tour/tourStore";
-import { sanitizeAppSectionNav, type GatekeeperAppSectionNavReceiver } from '@gadgets/workshop-shared/app-host'
+import { sanitizeAppSectionNav, sanitizeAppTitle, type GatekeeperAppSectionNavReceiver } from '@gadgets/workshop-shared/app-host'
 import { isAppTopbarAnchor, sanitizeAppTopbar, type AppTopbarAction, type GatekeeperAppTopbarReceiver } from '@gadgets/workshop-shared/app-host'
 import { openCommandPalette } from './components/AppShell/commandPaletteBus'
 import { createRateLimitedCapability } from './rateLimitedCapability'
@@ -42,6 +42,7 @@ import {
 } from './features/app-section-nav/sectionNavStore'
 import { attachAppPreload, detachAppPreload } from './features/app-preload/appPreload'
 import { attachAppTopbar, detachAppTopbar, publishAppTopbar } from './features/app-topbar/topbarStore'
+import { attachAppTitle, detachAppTitle, followAppTitle, publishAppTitle } from './features/app-title/titleStore'
 
 // The content-pane rect, in viewport coordinates, that the app pins its page to while the iframe
 // is full-viewport.
@@ -214,6 +215,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     attachAppSectionNav(appId, this)
     this.#frame = frame
     attachAppTopbar(appId, this, (id, action, trigger) => this.#activateTopbar(id, action, trigger))
+    attachAppTitle(appId, this)
   }
 
   get ui(): RpcStub<RpcTarget> {
@@ -332,6 +334,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     if (route === this.#route) return
     this.#route = route
     followAppSectionNav(this.#appId, this, route)
+    followAppTitle(this.#appId, this, route)
     this.#unseen = [...this.#unseen.slice(1 - MAX_UNSEEN_ROUTES), route]
     this.#routing.report(route, mode ?? 'replace')
   }
@@ -406,6 +409,11 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
   // The open screen's topbar controls, validated here (the app is untrusted).
   setTopbar(controls: unknown): void {
     publishAppTopbar(this.#appId, this, sanitizeAppTopbar(controls))
+  }
+
+  // The open screen's name for the browser tab, validated here (the app is untrusted), kept with the route it is on.
+  setTitle(title: unknown): void {
+    publishAppTitle(this.#appId, this, sanitizeAppTitle(title), this.#route)
   }
 
   // A topbar trigger was used: tell the app where it is in the frame, so the app's picker opens right
@@ -494,6 +502,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     detachAppSectionNav(this.#appId, this)
     detachAppPreload(this.#appId, this)
     detachAppTopbar(this.#appId, this)
+    detachAppTitle(this.#appId, this)
     this.#topbarReceiver?.[Symbol.dispose]?.()
     this.#topbarReceiver = null
     this.#sectionNavReceiver?.[Symbol.dispose]?.()
