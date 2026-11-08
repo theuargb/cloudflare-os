@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { appRouteEntry, isAppRoute } from '@gadgets/workshop-shared/app-host'
 import { useShowGatekeeperApp } from '../KeptGatekeeperApp'
+import { useAppTitle } from '../features/app-title/titleStore'
 import { useDocumentTitle } from '../useDocumentTitle'
 import { useGatekeeperApps } from '../useGatekeeperApps'
 
@@ -31,7 +32,8 @@ function GatekeeperApp() {
   const { at } = Route.useSearch()
   const app = useGatekeeperApps().find((a) => a.id === appId)
   const entry = app?.entries?.find((candidate) => candidate.id === appRouteEntry(at))
-  useDocumentTitle(entry?.title ?? app?.title ?? 'App')
+  const screenTitle = useAppTitle(appId, at ?? '')
+  useDocumentTitle(screenTitle ?? entry?.title ?? app?.title ?? 'App')
   useShowGatekeeperApp(appId, at ?? '')
   return null
 }
