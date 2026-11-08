@@ -141,6 +141,8 @@ export interface GatekeeperAppHost extends RpcTarget {
   subscribeSectionNav(receiver: RpcStub<GatekeeperAppSectionNavReceiver>): void;
   /** Publish the open screen's navigation (null = none); the Workshop validates and caps it. */
   setSectionNav(nav: AppSectionNav | null): void;
+  /** Name the open screen for the browser tab (null = none: the Workshop shows the app's own name); validated and capped by the host. */
+  setTitle(title: string | null): void;
   /** Reload the Workshop page: the frame cannot reload itself (a second handshake ends its session). Apps call it from a user click. */
   reloadPage(): void;
   /**
@@ -411,6 +413,15 @@ function navItems<T>(
     result.push(build(id, label.trim().slice(0, MAX_GROUP), kept, item as Record<string, unknown>));
   }
   return result;
+}
+
+const MAX_APP_TITLE = 120;
+
+/** A well-formed screen title from an untrusted app: whitespace collapsed, trimmed, capped; anything else (or empty) is null. */
+export function sanitizeAppTitle(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const title = raw.replace(/\s+/g, " ").trim().slice(0, MAX_APP_TITLE);
+  return title || null;
 }
 
 /** Keep a well-formed section navigation from an untrusted app; none without valid sections and an existing active section. */

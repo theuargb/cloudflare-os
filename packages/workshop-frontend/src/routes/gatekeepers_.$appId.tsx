@@ -3,6 +3,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { appRouteEntry, isAppRoute, type AppRouteMode } from '@gadgets/workshop-shared/app-host'
 import GatekeeperAppPage from '../GatekeeperAppPage'
 import { useDocumentTitle } from '../useDocumentTitle'
+import { useAppTitle } from '../features/app-title/titleStore'
 import { useGatekeeperApps } from '../useGatekeeperApps'
 
 type GatekeeperAppSearch = {
@@ -31,7 +32,8 @@ function GatekeeperApp() {
   const navigate = Route.useNavigate()
   const app = useGatekeeperApps().find((a) => a.id === appId)
   const entry = app?.entries?.find((candidate) => candidate.id === appRouteEntry(at))
-  useDocumentTitle(entry?.title ?? app?.title ?? 'App')
+  const screenTitle = useAppTitle(appId, at ?? '')
+  useDocumentTitle(screenTitle ?? entry?.title ?? app?.title ?? 'App')
   // The URL mirrors the app's route; a new screen adds a history entry, so Back returns to it, and
   // a params-only change replaces the entry. Other URL changes are pushed into the open app.
   const onRouteChange = useCallback(

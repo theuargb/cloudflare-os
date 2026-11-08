@@ -13,7 +13,7 @@ import type {
 } from '@gadgets/workshop-shared/theme'
 import { isAppId, isAppRoute, type AppRouteMode, type GatekeeperAppRouteReceiver } from '@gadgets/workshop-shared/app-host'
 import type { GatekeeperAppHost } from '@gadgets/workshop-shared/app-host'
-import { sanitizeAppSectionNav, type GatekeeperAppSectionNavReceiver } from '@gadgets/workshop-shared/app-host'
+import { sanitizeAppSectionNav, sanitizeAppTitle, type GatekeeperAppSectionNavReceiver } from '@gadgets/workshop-shared/app-host'
 import { openCommandPalette } from './components/AppShell/commandPaletteBus'
 import { createRateLimitedCapability } from './rateLimitedCapability'
 import { useTheme } from './ThemeContext'
@@ -36,6 +36,7 @@ import {
   publishAppSectionNav,
   setAppSectionNavReceiver,
 } from './features/app-section-nav/sectionNavStore'
+import { attachAppTitle, detachAppTitle, followAppTitle, publishAppTitle } from './features/app-title/titleStore'
 
 // The content-pane rect, in viewport coordinates, that the app pins its page to while the iframe
 // is full-viewport.
@@ -182,6 +183,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     this.#routing = routing
     this.#appId = appId
     attachAppSectionNav(appId, this)
+    attachAppTitle(appId, this)
   }
 
   get ui(): RpcStub<RpcTarget> {
@@ -288,6 +290,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     if (route === this.#route) return
     this.#route = route
     followAppSectionNav(this.#appId, this, route)
+    followAppTitle(this.#appId, this, route)
     this.#unseen = [...this.#unseen.slice(1 - MAX_UNSEEN_ROUTES), route]
     this.#routing.report(route, mode ?? 'replace')
   }
@@ -340,6 +343,11 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     publishAppSectionNav(this.#appId, this, sanitizeAppSectionNav(nav), this.#route)
   }
 
+  // The open screen's name for the browser tab, validated here (the app is untrusted), kept with the route it is on.
+  setTitle(title: unknown): void {
+    publishAppTitle(this.#appId, this, sanitizeAppTitle(title), this.#route)
+  }
+
   // Keystrokes inside the iframe never reach the Workshop, so the app forwards ⌘K here.
   openSearch(): void {
     openCommandPalette()
@@ -390,6 +398,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     this.#routeReceiver?.[Symbol.dispose]?.()
     this.#routeReceiver = null
     detachAppSectionNav(this.#appId, this)
+    detachAppTitle(this.#appId, this)
     this.#sectionNavReceiver?.[Symbol.dispose]?.()
     this.#sectionNavReceiver = null
     if (this.#frameId !== null) {
