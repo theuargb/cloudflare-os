@@ -6179,6 +6179,9 @@ export type ActionLogEntry = {
    */
   resolvedBy?: AiChatAuthorInfo;
 
+  /** Authenticated actor who initiated an agent action, when one was available at submission. */
+  requestedBy?: AiChatAuthorInfo;
+
   /**
    * True when the action was applied automatically rather than by a human accepting it: by a chat
    * in Auto (see ChatMode), on behalf of the user whose message started the agent's turn, or, for
