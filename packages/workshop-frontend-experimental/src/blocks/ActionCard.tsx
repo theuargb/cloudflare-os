@@ -36,7 +36,7 @@ export type ActionCardProps = Request & {
       onAlwaysApprove?: () => ActionResult
     }
   | {
-      state: 'approved' | 'denied'
+      state: 'approved' | 'denied' | 'failed'
       /** Who decided it, e.g. "Approved by Ada". */
       resolution: string
     }
