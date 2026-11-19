@@ -35,6 +35,16 @@ import { ProtectedResourceList, protectedResourceIdentity } from './ProtectedRes
 import { ShareSnapshotPreview } from './ShareSnapshotPreview'
 import { getStoredSelectedModel, newChatMode } from './modelSelection'
 import { logRpcFailure } from './rpcErrors'
+import { serverText } from './serverText'
+import {
+  canOpenAllText,
+  checkingAccessText,
+  loseAccessThroughPersonText,
+  loseAccessThroughThisLinkText,
+  loseAccessThroughYourLinkText,
+  unverifiedAccessText,
+  unverifiedTheirAccessText,
+} from './shareTexts'
 import { workspaceAddressOf } from './workspaceUrlIds'
 
 /**
@@ -656,7 +666,6 @@ export default function ShareModal({
   const otherMembers = members.filter(info => !canRemove(info))
 
   const sharerName = (profileId: string): string => {
-    if (profileId === currentUser?.id) return 'you'
     if (ownerProfile && profileId === ownerProfile.id) return ownerProfile.name
     return collaborators.find(({ profile }) => profile.id === profileId)?.profile.name ?? profileId
   }
@@ -675,7 +684,7 @@ export default function ShareModal({
     const reasons = scopedEdges(info).flatMap(edge => {
       if (edge.type === 'user') {
         if (ownerInvitesOnly ? edge.sharer !== ownerProfile?.id : !sourceConfers(edge.sharer)) return []
-        return [`Invited by ${sharerName(edge.sharer)}`]
+        return [edge.sharer === currentUser?.id ? 'Invited by you' : `Invited by ${sharerName(edge.sharer)}`]
       }
       const link = shareLinks.find(item => item.linkId === edge.keyId)
       const creator = link?.createdBy
@@ -1308,7 +1317,7 @@ export default function ShareModal({
         {removing && downstreamDependents.length > 0 && (
           <div className="mt-2.5 share-expand-in">
             <p className="mb-1.5 text-[12px] leading-4 text-kumo-subtle">
-              {downstreamDependents.length} other {downstreamDependents.length === 1 ? 'person loses' : 'people lose'} access through {profile.name}. Keep anyone?
+              {loseAccessThroughPersonText(downstreamDependents.length, profile.name)}
             </p>
             <DependentKeepList
               dependents={downstreamDependents}
@@ -1324,7 +1333,7 @@ export default function ShareModal({
         {changeable && held === 'view' && confirmationTarget?.kind === 'upgrade' && confirmationTarget.profileId === profile.id && (
           preflightChecking && !hasWarnings ? (
             <p role="status" className="mt-2 px-1 text-[12px] text-kumo-subtle">
-              Checking access to {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}…
+              {checkingAccessText(preflightSummary.checkedCount)}
             </p>
           ) : hasWarnings ? (
             <ShareWarning
@@ -1346,14 +1355,14 @@ export default function ShareModal({
                 <>
                   <Check size={14} weight="bold" className="shrink-0 text-kumo-success" />
                   <span className="text-kumo-success">
-                    Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}
+                    {canOpenAllText(preflightSummary.checkedCount)}
                   </span>
                 </>
               ) : preflightSummary.warnings.length > 0 && (
                 <>
                   <Info size={14} className="shrink-0 text-kumo-subtle" />
                   <span className="text-kumo-subtle">
-                    Couldn’t verify access to {preflightSummary.warnings.length} protected {preflightSummary.warnings.length === 1 ? 'resource' : 'resources'}
+                    {unverifiedAccessText(preflightSummary.warnings.length)}
                   </span>
                 </>
               )}
@@ -1396,7 +1405,7 @@ export default function ShareModal({
           <div className="min-w-0 pt-1">
             <Dialog.Title className="truncate text-[17px] leading-6 font-medium tracking-[-0.3px] text-kumo-default">
               {target.kind === 'gadget' ? 'Share' : 'Invite to'}{' '}
-              <span className="text-kumo-subtle">“{target.kind === 'gadget' ? target.title : metadata.title}”</span>
+              <span className="text-kumo-subtle">“{serverText(target.kind === 'gadget' ? target.title : metadata.title)}”</span>
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-[13px] leading-[18px] tracking-[-0.15px] text-kumo-subtle">
               {target.kind === 'gadget'
@@ -1419,8 +1428,9 @@ export default function ShareModal({
         {shownSubpage === 'resources' && (
           <div className="chat-panel min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 sm:px-6">
             <p className="mb-4 text-[14px] leading-5 tracking-[-0.2px] text-kumo-subtle">
-              People you add must verify access to these resources before they can use
-              this {gadgetId === undefined ? 'workspace' : 'gadget'}.
+              {gadgetId === undefined
+                ? 'People you add must verify access to these resources before they can use this workspace.'
+                : 'People you add must verify access to these resources before they can use this gadget.'}
             </p>
             {!vendorsSettled && !requirementsFailed ? (
               <p role="status" className="py-6 text-center text-[13px] text-kumo-subtle">
@@ -1694,13 +1704,13 @@ export default function ShareModal({
 
           {canInvite && pendingRecipients.length > 0 && inviteAccess === 'use' && preflightChecking && !hasWarnings && (
             <p role="status" className="mt-2 px-1 text-[12px] text-kumo-subtle">
-              Checking access to {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}…
+              {checkingAccessText(preflightSummary.checkedCount)}
             </p>
           )}
           {canInvite && pendingRecipients.length > 0 && inviteAccess === 'use' && !preflightChecking && preflightSummary.allAllowed && (
             <p role="status" className="mt-2 flex items-center gap-1.5 px-1 text-[12px] text-kumo-success">
               <Check size={14} weight="bold" className="shrink-0" />
-              <span>Can open all {preflightSummary.checkedCount} protected {preflightSummary.checkedCount === 1 ? 'resource' : 'resources'}</span>
+              <span>{canOpenAllText(preflightSummary.checkedCount)}</span>
             </p>
           )}
 
@@ -1708,7 +1718,7 @@ export default function ShareModal({
             <p role="status" className="mt-2 flex items-center gap-1.5 px-1 text-[12px] text-kumo-subtle">
               <Info size={14} className="shrink-0" />
               <span>
-                Couldn’t verify their access to {unverifiedAfterInvite.size} protected {unverifiedAfterInvite.size === 1 ? 'resource' : 'resources'}.
+                {unverifiedTheirAccessText(unverifiedAfterInvite.size)}
               </span>
               <button type="button" onClick={() => openSubpage('resources')} className="cursor-pointer font-medium text-kumo-default hover:underline">Review</button>
             </p>
@@ -1813,7 +1823,7 @@ export default function ShareModal({
                 {defaultLinkRevoke && defaultLinkRevoke.dependents.length > 0 && (
                   <div className="mt-2.5 share-expand-in">
                     <p className="mb-1.5 text-[12px] leading-4 text-kumo-subtle">
-                      {defaultLinkRevoke.dependents.length} {defaultLinkRevoke.dependents.length === 1 ? 'person loses' : 'people lose'} access through your link. Keep anyone?
+                      {loseAccessThroughYourLinkText(defaultLinkRevoke.dependents.length)}
                     </p>
                     <DependentKeepList
                       dependents={defaultLinkRevoke.dependents}
@@ -2074,7 +2084,7 @@ export default function ShareModal({
                       {isRevoking && revokeTarget.dependents.length > 0 && (
                         <div className="mt-2.5 share-expand-in">
                           <p className="mb-1.5 text-[12px] leading-4 text-kumo-subtle">
-                            {revokeTarget.dependents.length} {revokeTarget.dependents.length === 1 ? 'person loses' : 'people lose'} access through this link. Keep anyone?
+                            {loseAccessThroughThisLinkText(revokeTarget.dependents.length)}
                           </p>
                           <DependentKeepList
                             dependents={revokeTarget.dependents}

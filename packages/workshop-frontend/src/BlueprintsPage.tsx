@@ -12,6 +12,7 @@ import { useAuthenticatedApi } from "./AuthContext";
 import { BindingBadge, uniqueBindingBadges } from "./components/BlueprintCard";
 import { BlueprintPreviewPlaceholder } from "./components/BlueprintPreviewImage";
 import ViewToggle from "./components/ViewToggle";
+import { serverText } from "./serverText";
 
 type VendorMap = Map<string, VendorDescription>;
 
@@ -70,8 +71,8 @@ export default function BlueprintsPage() {
   const filtered = featuredBlueprints.filter((b) => {
     if (!q) return true;
     return (
-      b.metadata.title.toLowerCase().includes(q) ||
-      (b.metadata.description ?? "").toLowerCase().includes(q)
+      serverText(b.metadata.title).toLowerCase().includes(q) ||
+      serverText(b.metadata.description ?? "").toLowerCase().includes(q)
     );
   });
 
@@ -156,7 +157,7 @@ function BlueprintThumbnail({ blueprint }: { blueprint: BlueprintPublicInfo }) {
       {blueprint.screenshotUrl ? (
         <img
           src={blueprint.screenshotUrl}
-          alt={`Screenshot of ${blueprint.metadata.title}`}
+          alt={`Screenshot of ${serverText(blueprint.metadata.title)}`}
           className="h-full w-full object-cover"
           loading="lazy"
         />
@@ -181,7 +182,7 @@ function FeaturedBlueprintCard({
       <Link
         to="/blueprint/$id"
         params={{ id: blueprint.id }}
-        aria-label={`Open featured blueprint ${blueprint.metadata.title}`}
+        aria-label={`Open featured blueprint ${serverText(blueprint.metadata.title)}`}
         className="absolute inset-0 z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-kumo-brand"
       />
 
@@ -193,14 +194,14 @@ function FeaturedBlueprintCard({
         </div>
         <div className="min-w-0 flex-1">
           <p className="truncate text-[13px] font-medium leading-[18px] tracking-[-0.25px] text-kumo-default">
-            {blueprint.metadata.title}
+            {serverText(blueprint.metadata.title)}
           </p>
           <p
             className={`mt-0.5 line-clamp-1 text-[12px] leading-4 tracking-[-0.2px] ${
               blueprint.metadata.description ? "text-kumo-subtle" : "italic text-kumo-inactive"
             }`}
           >
-            {blueprint.metadata.description || "No description"}
+            {serverText(blueprint.metadata.description || "No description")}
           </p>
           {badges.length > 0 && (
             <div className="relative z-20 mt-2 flex flex-wrap gap-1">
@@ -239,14 +240,14 @@ function FeaturedBlueprintRow({
       </div>
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium tracking-[-0.25px] text-kumo-default">
-          {blueprint.metadata.title}
+          {serverText(blueprint.metadata.title)}
         </p>
         <p
           className={`mt-0.5 line-clamp-1 text-[12px] leading-4 tracking-[-0.2px] ${
             blueprint.metadata.description ? "text-kumo-subtle" : "italic text-kumo-inactive"
           }`}
         >
-          {blueprint.metadata.description || "No description"}
+          {serverText(blueprint.metadata.description || "No description")}
         </p>
       </div>
       {badges.length > 0 && (

@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { Hexagon } from '@phosphor-icons/react'
 import SiteLogo from './components/SiteLogo'
+import { serverText } from './serverText'
 
 type Props = {
   workspaceTitle: string
@@ -28,7 +29,7 @@ export const GadgetUseTitle = ({ workspaceTitle, ownerName, withLogo }: Props) =
     {/* Baseline-aligned, not centred: the two sizes of text would otherwise sit 1px apart. */}
     <span className="flex min-w-0 items-baseline gap-2">
       <span className="text-[14px] leading-5 font-medium tracking-[-0.25px] text-kumo-default truncate">
-        {workspaceTitle}
+        {serverText(workspaceTitle)}
       </span>
 
       {ownerName && (

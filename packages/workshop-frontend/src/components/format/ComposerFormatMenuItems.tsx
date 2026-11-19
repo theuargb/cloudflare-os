@@ -10,6 +10,7 @@ import { DropdownMenu } from '@cloudflare/kumo'
 import type { OutputFormatOffer } from '@gadgets/workshop-shared/api'
 import { FormatGlyph } from './FormatVisuals'
 import { useOutputFormats } from './useOutputFormats'
+import { serverText } from '../../serverText'
 
 // Matches the surrounding items in the composer menu, which are quieter and rounder than the
 // app-wide MENU_ITEM.
@@ -51,7 +52,7 @@ export default function ComposerFormatMenuItems({
             />
           </span>
           <span className="flex-1 truncate">
-            {creating === format.blueprintId ? 'Creating…' : format.output.noun}
+            {creating === format.blueprintId ? 'Creating…' : serverText(format.output.noun)}
           </span>
         </DropdownMenu.Item>
       ))}
