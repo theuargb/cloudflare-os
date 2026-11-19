@@ -48,7 +48,10 @@ afterEach(() => { vi.restoreAllMocks(); });
 async function workspace(facet: object) {
   const stub = env.TEST_OVERSEER.getByName(crypto.randomUUID());
   const user = env.TEST_USER.getByName(crypto.randomUUID());
-  await runInDurableObject(user, instance => { instance["storage"].profile.put(USER); });
+  await runInDurableObject(user, instance => {
+    instance["storage"].profile.put(USER);
+    instance["storage"].created.put(true);  // `whoamiIfExists()` answers only for a created user.
+  });
   await user.newWorkspace(stub.id.toString(), "Branches");
   const visit = <T>(fn: (impl: Impl) => T | Promise<T>) =>
     runInDurableObject(env.TEST_OVERSEER.get(stub.id), ({impl}) => fn(impl));
