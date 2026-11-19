@@ -26,6 +26,7 @@ import { useDialogSelectPortalContainer } from './useDialogSelectPortalContainer
 import { openConnectWindow } from './connectHandoff'
 import { requestAccountResources } from './requestAccountResources'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
+import { serverText } from './serverText'
 
 interface Props {
   rpcStub: RpcStub<PublicApi>
@@ -62,7 +63,7 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
   const toasts = useKumoToastManager()
 
   const [blueprint, setBlueprint] = useState<BlueprintPublicInfo | null>(null)
-  useDocumentTitle(blueprint?.metadata.title)
+  useDocumentTitle(blueprint && serverText(blueprint.metadata.title))
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -857,11 +858,11 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
               </span>
             )}
             <h1 className="m-0 text-3xl font-semibold leading-tight tracking-tight text-kumo-default">
-              {meta.title}
+              {serverText(meta.title)}
             </h1>
             {meta.description && (
               <p className="mt-3 max-w-[640px] text-[15px] leading-[22px] font-normal tracking-[-0.25px] text-kumo-subtle">
-                {meta.description}
+                {serverText(meta.description)}
               </p>
             )}
             <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">

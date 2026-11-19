@@ -29,6 +29,7 @@ import { useAuthenticatedApi } from '../../AuthContext'
 import ShareModal from '../../ShareModal'
 import DeleteConfirmationDialog from '../DeleteConfirmationDialog'
 import SidebarGadgetRow from './SidebarGadgetRow'
+import { serverText } from '../../serverText'
 
 // Cap on items shown in the Recent list before the user clicks through to /workspaces.
 const RECENT_INITIAL_LIMIT = 6
@@ -128,7 +129,7 @@ export function SidebarWorkspacesProvider({ children }: { children: ReactNode })
     const favs: WorkspaceMetadataWithTimestamps[] = []
     const rest: WorkspaceMetadataWithTimestamps[] = []
     for (const g of gadgets) {
-      if (!matchText(g.title)) continue
+      if (!matchText(serverText(g.title))) continue
       if (g.pinned) favs.push(g)
       else rest.push(g)
     }
@@ -239,8 +240,8 @@ export function SidebarWorkspacesProvider({ children }: { children: ReactNode })
         title={deleteTarget?.owner ? 'Remove workspace' : 'Delete workspace'}
         description={
           deleteTarget?.owner
-            ? `Remove "${deleteTarget?.title || 'Untitled workspace'}" from your list? You can still access it via its link.`
-            : `Delete "${deleteTarget?.title || 'Untitled workspace'}"? This cannot be undone.`
+            ? `Remove "${serverText(deleteTarget?.title || 'Untitled workspace')}" from your list? You can still access it via its link.`
+            : `Delete "${serverText(deleteTarget?.title || 'Untitled workspace')}"? This cannot be undone.`
         }
         confirmLabel={deleteTarget?.owner ? 'Remove' : 'Delete'}
         confirmingLabel={deleteTarget?.owner ? 'Removing...' : 'Deleting...'}

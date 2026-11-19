@@ -112,6 +112,7 @@ import { useFocusUrl, withWorkpiece } from './features/gadget-focus/useFocusUrl'
 import { usePaneFocus } from './features/gadget-focus/usePaneFocus'
 import { ChatTokenIndex } from './features/chat/agents/chatTokenIndex'
 import { FullscreenExitHint } from './components/FullscreenExitHint'
+import { serverText } from './serverText'
 
 const NO_GADGETS: ReadonlySet<WorkpieceId> = new Set()
 
@@ -216,7 +217,7 @@ function formatHeaderCost(cost: number) {
 function rightTabs(summary: WorkpieceSummary | undefined): { value: RightTab; label: string }[] {
   if (summary?.type === 'worktree') return [{ value: 'code', label: 'Code' }]
   return [
-    { value: 'app', label: formatOf(summary?.output).noun },
+    { value: 'app', label: serverText(formatOf(summary?.output).noun) },
     { value: 'code', label: 'Code' },
     { value: 'connections', label: 'Connections' },
   ]
@@ -2165,7 +2166,7 @@ export default function GadgetEditor() {
           ) : (
             <div className="flex items-center gap-1 min-w-0">
               <span className="text-[14px] leading-5 font-medium tracking-[-0.25px] text-kumo-default truncate">
-                {metadata.title}
+                {serverText(metadata.title)}
               </span>
               <span className="hidden @3xl:inline-flex">
                 <WorkshopIconButton
@@ -2647,7 +2648,7 @@ export default function GadgetEditor() {
                   aria-label="Enter full screen"
                   title={activeTab === 'app'
                     ? 'Full screen'
-                    : `Full screen is available in ${formatOf(selectedGadgetSummary?.output).noun} view`}
+                    : `Full screen is available in ${serverText(formatOf(selectedGadgetSummary?.output).noun)} view`}
                   onClick={enterGadgetFullscreen}
                   disabled={activeTab !== 'app'}
                 >
@@ -2881,7 +2882,7 @@ export default function GadgetEditor() {
       <DeleteConfirmationDialog
         open={deleteDialogOpen}
         title="Delete workspace?"
-        description={<>This removes <span className="font-medium text-kumo-default">{metadata.title}</span>. You can&apos;t undo this.</>}
+        description={<>This removes <span className="font-medium text-kumo-default">{serverText(metadata.title)}</span>. You can&apos;t undo this.</>}
         isDeleting={isDeleting}
         onOpenChange={setDeleteDialogOpen}
         onConfirm={handleDeleteConfirm}

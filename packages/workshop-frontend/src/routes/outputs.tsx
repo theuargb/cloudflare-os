@@ -27,6 +27,7 @@ import { useOutputFormats } from '../components/format/useOutputFormats'
 import NewFormatRow from '../components/format/NewFormatRow'
 import DeleteConfirmationDialog from '../components/DeleteConfirmationDialog'
 import { WorkshopButton, WorkshopIconButton } from '../components/WorkshopControls'
+import { serverText } from '../serverText'
 
 // The Outputs page: everything the user's workspaces have produced, in one place, so they don't
 // have to remember which workspace they made a thing in. Backed by an index in the user's own
@@ -119,7 +120,7 @@ function OutputMenu({
 
 // Secondary line under an output's title in the grid, where there's no room for meta columns.
 function subtitle(output: OutputSummary): string {
-  const parts = [output.workspaceTitle || 'Untitled workspace']
+  const parts = [serverText(output.workspaceTitle || 'Untitled workspace')]
   if (output.owner) parts.push(`Shared by ${output.owner.name}`)
   parts.push(`Workspace active ${formatRelativeTime(output.lastActive)}`)
   return parts.join(' · ')
@@ -163,7 +164,7 @@ function OutputCard({
         <FormatTile output={output.output} size="sm" />
         <div className="min-w-0 flex-1">
           <p className="truncate text-[13px] font-medium leading-[18px] tracking-[-0.25px] text-kumo-default">
-            {output.title || 'Untitled'}
+            {serverText(output.title || 'Untitled')}
           </p>
           <p className="mt-0.5 truncate text-[12px] leading-4 tracking-[-0.2px] text-kumo-subtle">
             {subtitle(output)}
@@ -190,10 +191,10 @@ function OutputRow({
       <FormatTile output={output.output} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium tracking-[-0.25px] text-kumo-default">
-          {output.title || 'Untitled'}
+          {serverText(output.title || 'Untitled')}
         </p>
         <p className="mt-0.5 truncate text-[12px] leading-4 tracking-[-0.2px] text-kumo-subtle">
-          {formatOf(output.output).noun} · {output.workspaceTitle || 'Untitled workspace'}
+          {serverText(formatOf(output.output).noun)} · {serverText(output.workspaceTitle || 'Untitled workspace')}
         </p>
       </div>
       {/* Fixed-width meta columns so rows line up like a table. */}
@@ -350,7 +351,7 @@ function RenameOutputDialog({
               {/* Renames the output itself, unlike the sidebar's workspace rename, which relabels
                   only your own copy. */}
               <Dialog.Description className="mt-1 text-[12px] leading-4 text-kumo-subtle">
-                Renames the output for everyone with access to “{output?.workspaceTitle}”.
+                Renames the output for everyone with access to “{serverText(output?.workspaceTitle ?? '')}”.
               </Dialog.Description>
             </div>
             <WorkshopIconButton type="button" className="!h-7 !w-7" disabled={busy} aria-label="Close" onClick={onClose}>
@@ -554,10 +555,10 @@ function OutputsPage() {
     if (!q) return true
     const format = formatOf(o.output)
     const searchable = [
-      o.title,
-      o.workspaceTitle,
-      format.noun,
-      format.plural,
+      serverText(o.title),
+      serverText(o.workspaceTitle),
+      serverText(format.noun),
+      serverText(format.plural),
       o.owner?.name ?? '',
     ].join('\n').toLowerCase()
     return searchable.includes(q)
@@ -597,7 +598,7 @@ function OutputsPage() {
                 <FilterChip
                   key={id}
                   active={typeFilter === id}
-                  label={plural}
+                  label={serverText(plural)}
                   count={inTypeScope.filter((o) => formatOf(o.output).id === id).length}
                   onClick={() => setTypeFilter(id)}
                 />
@@ -695,10 +696,10 @@ function OutputsPage() {
       />
       <DeleteConfirmationDialog
         open={removeOutput !== null}
-        title={`Remove “${removeOutput?.title || 'Untitled'}”?`}
+        title={`Remove “${serverText(removeOutput?.title || 'Untitled')}”?`}
         description={
           <>
-            This permanently removes the output from “{removeOutput?.workspaceTitle}”
+            This permanently removes the output from “{serverText(removeOutput?.workspaceTitle ?? '')}”
             {removeOutput?.owner ? ', for everyone with access to that workspace' : ''}. Other
             outputs in that workspace stay available. This can’t be undone.
           </>

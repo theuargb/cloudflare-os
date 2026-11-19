@@ -2,16 +2,16 @@ import { DropdownMenu, Tooltip } from "@cloudflare/kumo";
 import { CaretDown, Check } from "@phosphor-icons/react";
 import type { ChatMode } from "@gadgets/workshop-shared/api";
 
-const MODES: readonly { mode: ChatMode; name: string; description: string }[] = [
+const MODES: readonly { mode: ChatMode; label: string; description: string }[] = [
   {
     mode: "auto",
-    name: "Auto",
+    label: "Auto",
     description: "Applies the agent's changes when its turn ends, unless one needs your review.",
   },
-  { mode: "review", name: "Review", description: "Holds the agent's changes until you accept them." },
+  { mode: "review", label: "Review", description: "Holds the agent's changes until you accept them." },
   {
     mode: "fork",
-    name: "Fork",
+    label: "Fork",
     description: "Holds every change, including your own in gadgets, until you accept.",
   },
 ];
@@ -39,8 +39,8 @@ export const ComposerModeSelector = ({ mode, restricted, onModeChange }: Compose
   if (!onModeChange) {
     return (
       <Tooltip content={`${current.description} You can't change the mode in this workspace.`} asChild>
-        <span tabIndex={0} aria-label={`Mode: ${current.name}`} className={triggerClass}>
-          {current.name}
+        <span tabIndex={0} aria-label={`Mode: ${current.label}`} className={triggerClass}>
+          {current.label}
         </span>
       </Tooltip>
     );
@@ -53,9 +53,9 @@ export const ComposerModeSelector = ({ mode, restricted, onModeChange }: Compose
           <button
             type="button"
             className={`group cursor-pointer transition-[background-color,color,transform] duration-150 ease-out hover:bg-kumo-tint hover:text-kumo-default focus-visible:bg-kumo-tint focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.97] data-[popup-open]:bg-kumo-tint data-[popup-open]:text-kumo-default ${triggerClass}`}
-            aria-label={`Mode: ${current.name}`}
+            aria-label={`Mode: ${current.label}`}
           >
-            <span>{current.name}</span>
+            <span>{current.label}</span>
             <CaretDown
               size={12}
               weight="bold"
@@ -77,7 +77,7 @@ export const ComposerModeSelector = ({ mode, restricted, onModeChange }: Compose
               className="!h-auto items-start rounded-xl !px-2 !py-1.5 text-[12px] leading-4 font-normal tracking-[-0.15px] text-kumo-subtle transition-colors data-highlighted:bg-kumo-tint/70 data-highlighted:text-kumo-default data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
             >
               <span className="min-w-0 flex-1">
-                <span className="block text-kumo-default">{entry.name}</span>
+                <span className="block text-kumo-default">{entry.label}</span>
                 <span className="block text-[11px] text-kumo-inactive">
                   {unavailable ? RESTRICTED_COPY : entry.description}
                 </span>

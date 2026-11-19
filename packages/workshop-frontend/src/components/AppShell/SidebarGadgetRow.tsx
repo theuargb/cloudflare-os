@@ -12,6 +12,7 @@ import { isImeComposing } from '../../keyboardEvent'
 import { useUnreadState } from '../../features/notifications/UnreadStateBridge'
 import { UnreadBadge } from '../../features/notifications/UnreadBadge'
 import { CHATS_PAUSED, ChatsPausedMark, chatsPaused } from '../../features/notifications/ChatsPausedMark'
+import { serverText } from '../../serverText'
 
 function initials(title: string | undefined): string {
   const t = (title || 'Untitled').trim()
@@ -76,10 +77,10 @@ export default function SidebarGadgetRow({
       onClick={(e) => {
         if (renaming) e.preventDefault()
       }}
-      title={collapsed ? `${gadget.title || 'Untitled workspace'}${paused ? `\n${CHATS_PAUSED}` : ''}` : undefined}
+      title={collapsed ? `${serverText(gadget.title || 'Untitled workspace')}${paused ? `\n${CHATS_PAUSED}` : ''}` : undefined}
     >
       <div className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-kumo-fill text-[10px] font-medium text-kumo-subtle">
-        <span aria-hidden="true">{initials(gadget.title)}</span>
+        <span aria-hidden="true">{initials(serverText(gadget.title || ''))}</span>
         {collapsed && unreadMessages > 0 && <span
           role="img"
           aria-label={`${unreadMessages} unread ${unreadMessages === 1 ? "message" : "messages"}`}
@@ -107,7 +108,7 @@ export default function SidebarGadgetRow({
               onClick={(e) => e.preventDefault()}
             />
           ) : (
-            <span className="min-w-0 flex-1 truncate">{gadget.title || 'Untitled workspace'}</span>
+            <span className="min-w-0 flex-1 truncate">{serverText(gadget.title || 'Untitled workspace')}</span>
           )}
           {muteDescription && (
             <BellSlash size={12} alt={muteDescription} className="shrink-0 text-kumo-inactive" />
@@ -188,7 +189,7 @@ export default function SidebarGadgetRow({
       {/* Collapsed rows show only the monogram (aria-hidden), so name the link for screen readers. */}
       {collapsed && (
         <span className="sr-only">
-          {gadget.title || 'Untitled workspace'}{paused && `, ${CHATS_PAUSED.toLowerCase()}`}
+          {serverText(gadget.title || 'Untitled workspace')}{paused && `, ${CHATS_PAUSED.toLowerCase()}`}
         </span>
       )}
     </Link>

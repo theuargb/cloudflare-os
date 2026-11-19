@@ -19,6 +19,7 @@ import { WorkshopButton } from './components/WorkshopControls'
 import Avatar from './components/Avatar'
 import { AccountsSubscriberAdapter } from './accountsSubscriber'
 import { openConnectWindow } from './connectHandoff'
+import { serverText } from './serverText'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
 
 // Shown when a non-owner opens a shared Gadget that reads data through one or more gatekeeper
@@ -82,6 +83,19 @@ function optionAccountId(options: AccountInfo[], value: unknown): number | undef
   return options.find(account => String(account.id) === value)?.id
 }
 
+// Why the dialog is back and what to do, in whole sentences, so that a locale can translate them.
+function retryText(subject: 'workspace' | 'gadget', needCount: number, accountCount: number): string {
+  const what = subject === 'workspace'
+    ? 'We couldn’t confirm your access to the resources this workspace has read from.'
+    : 'We couldn’t confirm your access to the resources this gadget has read from.'
+  const fix = needCount === 1
+    ? 'Depending on the reason below, re-authenticate this account, connect a different account, or ask the workspace owner to share the resource that your account can’t access.'
+    : accountCount === 1
+      ? 'Depending on the reasons below, re-authenticate this account, connect a different account, or ask the workspace owner to share the resources that your account can’t access.'
+      : 'Depending on the reasons below, re-authenticate these accounts, connect different accounts, or ask the workspace owner to share the resources that your accounts can’t access.'
+  return `${what} ${fix}`
+}
+
 // One verification refusal: which resource (omitted inside that resource's own row), the account
 // refused, and the free-text reason.
 function FailureNotice({ title, account, reason }: { title?: string, account: string, reason: string }) {
@@ -92,7 +106,7 @@ function FailureNotice({ title, account, reason }: { title?: string, account: st
         {title !== undefined && <><span className="font-medium">{title}</span>{' · '}</>}
         <span className="font-medium">{account}</span>
         {' — '}
-        {reason}
+        {serverText(reason)}
       </div>
     </div>
   )
@@ -423,16 +437,10 @@ export default function ObserverConfigModal({
           </Dialog.Title>
           <Text variant="secondary" size="sm" as="p">
             {isRetry
-              ? `We couldn’t confirm your access to the resources this ${subject} has read ` +
-                `from. Depending on the ${failedNeedCount === 1 ? 'reason' : 'reasons'} below, ` +
-                (failedAccountCount === 1
-                  ? 're-authenticate this account, connect a different account, '
-                  : 're-authenticate these accounts, connect different accounts, ') +
-                `or ask the ${subject} owner to share the ` +
-                `${failedNeedCount === 1 ? 'resource' : 'resources'} that your ` +
-                `${failedAccountCount === 1 ? 'account' : 'accounts'} can’t access.`
-              : `Before using this ${subject}, confirm that your accounts can access the protected resources ` +
-                'it has read from.'}
+              ? retryText(subject, failedNeedCount, failedAccountCount)
+              : subject === 'workspace'
+                ? 'Before using this workspace, confirm that your accounts can access the protected resources it has read from.'
+                : 'Before using this gadget, confirm that your accounts can access the protected resources it has read from.'}
           </Text>
         </div>
 
