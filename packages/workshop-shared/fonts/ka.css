@@ -5,7 +5,7 @@
  * Nothing here applies to other languages: the tokens sit under `:root:lang(ka)`, and `lang` is set
  * on <html> by the shell and by the PEAK frame from the user's UI language. A browser fetches a face
  * only when text uses it, so a Ukrainian user never downloads these files. Cyrillic (server text
- * that stays Ukrainian) is not in the subset and falls through to e-Ukraine.
+ * that stays Ukrainian) is not in the subset and falls through to Source Sans 3.
  *
  * Convention for another language: `fonts/<locale>.css` with its @font-face rules and a
  * `:root:lang(<locale>)` token rule, exported as `./fonts-<locale>.css`. Import it next to
@@ -42,9 +42,9 @@
 
 /* Unlayered, like fonts.css: `:root:lang(ka)` outranks its `:root, :host` whatever the import order. */
 :root:lang(ka) {
-  --font-sans: "FiraGO", "e-Ukraine", -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto",
+  --font-sans: "FiraGO", "Source Sans 3", -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto",
     "Helvetica Neue", sans-serif;
-  --font-heading: "FiraGO", "e-Ukraine Head", "e-Ukraine", -apple-system, BlinkMacSystemFont,
+  --font-heading: "FiraGO", "e-Ukraine Head", "Source Sans 3", -apple-system, BlinkMacSystemFont,
     "Segoe UI", "Roboto", "Helvetica Neue", sans-serif;
 }
 
