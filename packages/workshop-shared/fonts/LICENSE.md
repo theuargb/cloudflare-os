@@ -14,6 +14,17 @@ Six faces ship: Regular (400), Medium (500) and Bold (700) of each family.
 `fonts.css` maps `500 600` onto Medium on purpose — neither family has a real 600
 weight, and without that range every `font-semibold` would silently render Bold.
 
+**Source Sans 3** — the UI body typeface (`--font-sans`): Adobe, designed by Paul D. Hunt.
+Licensed under the SIL Open Font License 1.1, see `SourceSans3/OFL.txt`. Chosen for screen text:
+narrow and hinted for dense tables and forms, figures tabular by default. The brand faces above
+keep headings (`--font-heading`). `fonts.css` scales the face with `size-adjust: 122%` so its
+x-height matches e-Ukraine's (0.478 vs 0.586 em): the UI text sizes were tuned for e-Ukraine.
+
+The file is a **subset** of the variable upright release 3.052R (`VF/SourceSans3VF-Upright.ttf`)
+with the e-Ukraine coverage (Latin, Latin Extended-A, Cyrillic, ґ/Ґ, punctuation, ₴, №, arrows,
+minus) and every OpenType layout feature, converted to WOFF2. One file covers the real weights
+200–900, so no weight mapping is needed.
+
 **FiraGO** — the Georgian typeface (`fonts/ka.css`, used under `lang="ka"`): Carrois
 Corporate and bBox Type, Georgian by Akaki Razmadze. Licensed under the SIL Open Font
 License 1.1, see `FiraGO/OFL.txt`. Chosen because Georgia's e-government sites use it

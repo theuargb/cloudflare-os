@@ -1,10 +1,22 @@
 /*
- * Brand typefaces shared by every Workshop surface: the shell and the sandboxed gatekeeper apps.
+ * Typefaces shared by every Workshop surface: the shell and the sandboxed gatekeeper apps.
  * Import it from an app stylesheet; the bundler resolves these relative URLs, so the shell ships
  * hashed font assets and the single-file gatekeeper apps inline them as `data:` URIs (their CSP is
- * `font-src data:`). See LICENSE.md for provenance and the 500–600 → Medium mapping. These are the
+ * `font-src data:`). Two roles: e-Ukraine is the brand (headings via `--font-heading`; the public
+ * docs site body), Source Sans 3 is the UI body text (`--font-sans`) — narrow and hinted for dense
+ * screens. Its face is scaled by `size-adjust: 122%` so its x-height matches e-Ukraine's (0.478 vs
+ * 0.586 em): the UI text tokens were tuned for e-Ukraine, so 13 px reads the same in either face.
+ * See LICENSE.md for provenance and the e-Ukraine 500–600 → Medium mapping. These are the
  * default (Ukrainian/English) faces; other languages pin theirs in `fonts/<locale>.css`.
  */
+
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("./SourceSans3/SourceSans3-Variable.woff2") format("woff2");
+  font-weight: 200 900;
+  size-adjust: 122%;
+  font-display: swap;
+}
 
 @font-face {
   font-family: "e-Ukraine";
@@ -55,7 +67,7 @@
  */
 :root,
 :host {
-  --font-sans: "e-Ukraine", -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto",
+  --font-sans: "Source Sans 3", -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto",
     "Helvetica Neue", sans-serif;
   --font-heading: "e-Ukraine Head", var(--font-sans);
 }
