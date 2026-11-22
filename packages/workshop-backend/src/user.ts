@@ -2535,6 +2535,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return appHost.getWork(await this.#appHostAccounts(), context);
   }
 
+  /** Profile cards of the management apps (AuthenticatedApi.getAppProfiles). */
+  async getAppProfiles(context: ActorContext) {
+    return appHost.getAppProfiles(await this.#appHostAccounts(), context);
+  }
+
   /**
    * Make the account's grant cover the resource types `resourceTypeIds` names. Only the
    * gatekeeper knows what it was granted, so it decides: it returns the URL of a consent flow that

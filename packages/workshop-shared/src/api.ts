@@ -28,7 +28,7 @@ import { AccountDescription, ActionKind, ActionDescription, AgentCatalog, Avatar
 import type { VendorGroup } from "./gatekeeper.js";
 import type { BytesRef, CodeChange } from "./code-change.js";
 import type { GitOid } from "./gatekeeper.js";
-import type { AppNavigation, AppSearchHit, AppWork } from "./app-host.js";
+import type { AppNavigation, AppProfile, AppSearchHit, AppWork } from "./app-host.js";
 import type { UiFeatureFlags } from "./feature-flags.js";
 
 export const SERVICE_SALT = new Uint8Array([
@@ -1331,6 +1331,9 @@ export interface AuthenticatedApi extends RpcTarget {
   /** Work queues of every UI-providing gatekeeper (launcher), validated and truncated; apps without queues are omitted. */
   getWork(): Promise<GatekeeperWork[]>;
 
+  /** Profile cards of every UI-providing gatekeeper, validated and truncated; apps without cards are omitted. */
+  getAppProfiles(): Promise<GatekeeperAppProfile[]>;
+
   // --- Deployment admin ---
 
   /**
@@ -1387,6 +1390,12 @@ export type GatekeeperAppNavigation = AppNavigation & {
 
 /** One app's work queues (AuthenticatedApi.getWork). */
 export type GatekeeperWork = AppWork & {
+  /** The vendor id (same as GatekeeperAppInfo.id). */
+  appId: string;
+};
+
+/** One app's cards on the profile page (AuthenticatedApi.getAppProfiles). */
+export type GatekeeperAppProfile = AppProfile & {
   /** The vendor id (same as GatekeeperAppInfo.id). */
   appId: string;
 };

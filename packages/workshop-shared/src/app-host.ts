@@ -396,6 +396,89 @@ export function sanitizeAppWork(raw: unknown): AppWork {
   return { items: result };
 }
 
+/** One row of an app profile card: `label` left, optional `value` right; `copy` adds a copy button for `value` (else `label`). */
+export type AppProfileRow = { label: string; value?: string; copy?: true };
+
+/** Rows under an optional sub-heading. */
+export type AppProfileGroup = { title?: string; rows: AppProfileRow[] };
+
+/**
+ * One card of a management app on the Workshop profile page (GatekeeperUser.getAppProfile): what the
+ * app knows about the signed-in user, e.g. their access. Read-only plain data from an untrusted app.
+ */
+export type AppProfileCard = {
+  id: string;
+  title: string;
+  caption?: string;
+  /** Shown instead of the rows when no group has one. */
+  empty?: string;
+  groups: AppProfileGroup[];
+  /** Opens the app at `route`. */
+  link?: { title: string; route: string };
+};
+
+/** The actor's profile cards in the app's own order. */
+export type AppProfile = { cards: AppProfileCard[] };
+
+/** Most cards the host keeps per app. */
+export const MAX_PROFILE_CARDS = 8;
+/** Rows per card, across its groups. */
+export const MAX_PROFILE_ROWS = 400;
+const MAX_PROFILE_NOTE = 240;
+const MAX_PROFILE_VALUE = 1000;
+
+function profileText(raw: unknown, max: number): string | undefined {
+  return typeof raw === "string" && raw.trim() ? raw.slice(0, max) : undefined;
+}
+
+/** Keep well-formed cards, groups and rows from an untrusted app, capped. */
+export function sanitizeAppProfile(raw: unknown): AppProfile {
+  if (typeof raw !== "object" || raw === null) return { cards: [] };
+  let { cards } = raw as Record<string, unknown>;
+  let ids: Record<string, true> = {};
+  let result: AppProfileCard[] = [];
+  for (let card of Array.isArray(cards) ? cards : []) {
+    if (result.length >= MAX_PROFILE_CARDS) break;
+    if (typeof card !== "object" || card === null) continue;
+    let { id, title, caption, empty, groups, link } = card as Record<string, unknown>;
+    let cardTitle = profileText(title, MAX_TEXT);
+    if (typeof id !== "string" || !NAV_ID.test(id) || ids[id] || !cardTitle) continue;
+    ids[id] = true;
+    let rowCount = 0;
+    let keptGroups: AppProfileGroup[] = [];
+    for (let group of Array.isArray(groups) ? groups : []) {
+      if (typeof group !== "object" || group === null) continue;
+      let { title: groupTitle, rows } = group as Record<string, unknown>;
+      let keptRows: AppProfileRow[] = [];
+      for (let row of Array.isArray(rows) ? rows : []) {
+        if (rowCount >= MAX_PROFILE_ROWS) break;
+        if (typeof row !== "object" || row === null) continue;
+        let { label, value, copy } = row as Record<string, unknown>;
+        let rowLabel = profileText(label, MAX_TEXT);
+        if (!rowLabel) continue;
+        keptRows.push({
+          label: rowLabel,
+          value: typeof value === "string" ? value.slice(0, MAX_PROFILE_VALUE) : undefined,
+          copy: copy === true ? true : undefined,
+        });
+        rowCount++;
+      }
+      if (keptRows.length) keptGroups.push({ title: profileText(groupTitle, MAX_GROUP), rows: keptRows });
+    }
+    let linkFields = typeof link === "object" && link !== null ? link as Record<string, unknown> : {};
+    let linkTitle = profileText(linkFields.title, MAX_TEXT);
+    result.push({
+      id,
+      title: cardTitle,
+      caption: profileText(caption, MAX_PROFILE_NOTE),
+      empty: profileText(empty, MAX_PROFILE_NOTE),
+      groups: keptGroups,
+      link: linkTitle && isAppRoute(linkFields.route) ? { title: linkTitle, route: linkFields.route } : undefined,
+    });
+  }
+  return { cards: result };
+}
+
 const NAV_ID = /^[a-z0-9][a-z0-9_./:-]{0,95}$/i;
 const MAX_APP_TITLE = 120;
 

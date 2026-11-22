@@ -17,7 +17,7 @@
 // `Adapter` type is the root interface implemented by the service binding.
 
 import type { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
-import type { AppNavigation, AppSearchHit, AppWork } from "./app-host.js";
+import type { AppNavigation, AppProfile, AppSearchHit, AppWork } from "./app-host.js";
 
 /**
  * A pagination cursor.
@@ -1133,6 +1133,12 @@ export interface GatekeeperUser extends WorkerEntrypoint {
    * without the method contribute nothing.
    */
   getWork?(context: ActorContext): Promise<AppWork>;
+
+  /**
+   * Cards about the actor for the Workshop profile page (e.g. their access in the app). Called only
+   * on accounts whose description sets `providesUi`; accounts without the method contribute nothing.
+   */
+  getAppProfile?(context: ActorContext): Promise<AppProfile>;
 
   // TODO:
   // - Query whether account has scope to access a particular URL.

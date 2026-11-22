@@ -18,7 +18,7 @@ export { PendingLogin, LoginConnectCallbackImpl };
 import { GatekeeperUiFrame, GatekeeperUserSelection } from "@gadgets/workshop-shared/gatekeeper";
 import type { ActorContext } from "@gadgets/workshop-shared/gatekeeper";
 import { type AppSearchHit } from "@gadgets/workshop-shared/app-host";
-import type { GatekeeperAppNavigation, GatekeeperWork } from "@gadgets/workshop-shared/api";
+import type { GatekeeperAppNavigation, GatekeeperAppProfile, GatekeeperWork } from "@gadgets/workshop-shared/api";
 import { DecisionModelGatekeeper, LanguageModelGatekeeper } from "./ai-models";
 import { getGatewayModels } from "./ai-gateway.js";
 import { AdminSettings, AdminApiImpl } from "./admin-settings.js";
@@ -695,6 +695,10 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
 
   async getWork(): Promise<GatekeeperWork[]> {
     return this.#user.getWork(await this.#appUiContext());
+  }
+
+  async getAppProfiles(): Promise<GatekeeperAppProfile[]> {
+    return this.#user.getAppProfiles(await this.#appUiContext());
   }
 
   async getGatekeeperApp(vendorId: string): Promise<GatekeeperUiFrame | null> {
