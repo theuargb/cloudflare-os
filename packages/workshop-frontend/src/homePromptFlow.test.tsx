@@ -80,7 +80,7 @@ describe("Home prompt route flow", () => {
       "Create a daily brief.",
     );
     expect(Math.max(...testState.seeds.map(({ nonce }) => nonce ?? 0))).toBe(1);
-    expect(testState.navigate).toHaveBeenCalledWith({ to: "/", search: {}, replace: true });
+    expect(testState.navigate).toHaveBeenCalledWith({ to: ".", search: {}, replace: true });
     expect(testState.newWorkspace).not.toHaveBeenCalled();
     expect(testState.draftStorageKeys).toContain("gadgets:composer-draft:v1:user-a:home");
   });
