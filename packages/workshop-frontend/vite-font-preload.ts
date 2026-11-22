@@ -1,7 +1,7 @@
 import type { Plugin } from 'vite'
 
-/** The brand faces of the first paint (body text, its medium weight, headings); FiraGO (ka) loads on use. */
-const PRELOADED_FONTS = ['e-Ukraine-Regular', 'e-Ukraine-Medium', 'e-UkraineHead-Medium']
+/** The faces of the first paint (body text — every weight is one variable file — and headings); FiraGO (ka) loads on use. */
+const PRELOADED_FONTS = ['SourceSans3-Variable', 'e-UkraineHead-Medium']
 
 /**
  * `<link rel="preload" as="font">` for the brand faces, so they arrive with the HTML instead of after
