@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { appRouteEntry, isAppRoute } from '@gadgets/workshop-shared/app-host'
+import { isAppRoute } from '@gadgets/workshop-shared/app-host'
 import { useShowGatekeeperApp } from '../KeptGatekeeperApp'
 import { useAppTitle } from '../features/app-title/titleStore'
 import { useDocumentTitle } from '../useDocumentTitle'
@@ -12,7 +12,7 @@ type GatekeeperAppSearch = {
 
 /**
  * Generic host for any gatekeeper-served management app (VendorDescription.providesUi). The set of
- * apps and their nav entries come from the backend (useGatekeeperApps); nothing about a specific
+ * apps comes from the backend (useGatekeeperApps); nothing about a specific
  * gatekeeper is hardcoded here. The app itself is rendered by the shell (KeptGatekeeperApp), which
  * keeps it mounted after the user leaves this route; this route only puts it on screen at `at`.
  * GatekeeperAppPage renders "not available" if the id isn't bound.
@@ -31,9 +31,8 @@ function GatekeeperApp() {
   const { appId } = Route.useParams()
   const { at } = Route.useSearch()
   const app = useGatekeeperApps().find((a) => a.id === appId)
-  const entry = app?.entries?.find((candidate) => candidate.id === appRouteEntry(at))
   const screenTitle = useAppTitle(appId, at ?? '')
-  useDocumentTitle(screenTitle ?? entry?.title ?? app?.title ?? 'App')
+  useDocumentTitle(screenTitle ?? app?.title ?? 'App')
   useShowGatekeeperApp(appId, at ?? '')
   return null
 }

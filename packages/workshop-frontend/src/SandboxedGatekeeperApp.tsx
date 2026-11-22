@@ -11,20 +11,32 @@ import type {
   GatekeeperAppTheme,
   GatekeeperAppThemeReceiver,
 } from '@gadgets/workshop-shared/theme'
-import { isAppId, isAppRoute, type AppRouteMode, type GatekeeperAppRouteReceiver } from '@gadgets/workshop-shared/app-host'
-import type { AppViewSettings, GatekeeperAppHost, GatekeeperAppTourLocator, GatekeeperAppViewReceiver } from '@gadgets/workshop-shared/app-host'
+import {
+  isAppId,
+  isAppRoute,
+  isExternalHref,
+  isWorkshopPage,
+  isWorkshopThemeMode,
+  sanitizeAppTitle,
+  type AppRouteMode,
+  type GatekeeperAppHost,
+  type GatekeeperAppRouteReceiver,
+  type GatekeeperAppTourLocator,
+  type GatekeeperAppWorkshopReceiver,
+  type WorkshopPage,
+  type WorkshopStatus,
+  type WorkshopThemeMode,
+} from '@gadgets/workshop-shared/app-host'
 import { sanitizeTour, type Tour } from "@gadgets/workshop-shared/tour";
 import { locateInFrame } from "./features/tour/frameTarget";
 import { appHistoryBack } from './features/app-history/appHistory'
 import { dropAppTours, requestTour } from "./features/tour/tourStore";
-import { sanitizeAppSectionNav, sanitizeAppTitle, type GatekeeperAppSectionNavReceiver } from '@gadgets/workshop-shared/app-host'
-import { isAppTopbarAnchor, sanitizeAppTopbar, type AppTopbarAction, type GatekeeperAppTopbarReceiver } from '@gadgets/workshop-shared/app-host'
 import { openCommandPalette } from './components/AppShell/commandPaletteBus'
 import { createRateLimitedCapability } from './rateLimitedCapability'
 import { useTheme } from './ThemeContext'
 import { useServerConfig } from './ServerConfigContext'
 import { forwardTrustedFrameError } from './errorReporting'
-import { classifyRpcError } from './rpcErrors'
+import { classifyRpcError, logRpcFailure } from './rpcErrors'
 import { useAuthenticatedApi } from './AuthContext'
 import {
   normalizeGatekeeperAppPrompt,
@@ -35,17 +47,11 @@ import GatekeeperUserPickerDialog from './features/gatekeeper-sharing/Gatekeeper
 import { readGatekeeperAppPreference, writeGatekeeperAppPreference } from './gatekeeperAppPreferences'
 import { refreshGatekeeperApps } from './useGatekeeperApps'
 import { revalidateAppNavigation } from './components/AppNavigation/useAppNavigation'
-import {
-  attachAppSectionNav,
-  detachAppSectionNav,
-  followAppSectionNav,
-  publishAppSectionNav,
-  setAppSectionNavReceiver,
-} from './features/app-section-nav/sectionNavStore'
 import { attachAppPreload, detachAppPreload } from './features/app-preload/appPreload'
-import { attachAppTopbar, detachAppTopbar, publishAppTopbar } from './features/app-topbar/topbarStore'
 import { attachAppTitle, detachAppTitle, followAppTitle, publishAppTitle } from './features/app-title/titleStore'
-import { readViewSettings, useViewSettings } from './features/view-settings/viewSettings'
+import { useWorkshopStatus } from './features/shell-app/workshopStatus'
+import { useShellApp } from './features/shell-app/useShellApp'
+import { shellUiLocales, switchShellUiLocale } from './features/shell-app/shellLocale'
 
 // The content-pane rect, in viewport coordinates, that the app pins its page to while the iframe
 // is full-viewport.
@@ -88,6 +94,29 @@ type AppRouting = {
   openApp: (appId: string, route: string, newTab: boolean) => void,
   refreshNavigation: () => void,
 }
+
+// The Workshop session as seen by the shell app (AccountDescription.providesUi.shell): its status,
+// and the Workshop actions its chrome offers. `isShell` is read per call: the shell app is known
+// once the apps list loads.
+type WorkshopControls = {
+  isShell: () => boolean,
+  status: () => WorkshopStatus,
+  open: (page: WorkshopPage) => void,
+  setThemeMode: (mode: WorkshopThemeMode) => void,
+  signOut: () => void,
+  setUiLocale: (code: string) => void,
+}
+
+// Where each Workshop page a shell app opens lives (chats open in the shell layout's side panel).
+const WORKSHOP_PAGE_PATHS = {
+  chat: '/chat',
+  chats: '/workspaces',
+  unread: '/unread',
+  connections: '/providers',
+  profile: '/profile',
+  admin: '/admin',
+  gatekeepers: '/gatekeepers',
+} as const satisfies Record<WorkshopPage, string>
 
 type OverlayState = 'full' | null
 
@@ -157,13 +186,11 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
   readonly #startTour: StartTour;
   #tourLocator: RpcStub<GatekeeperAppTourLocator> | null = null;
   readonly #appId: string
-  #sectionNavReceiver: RpcStub<GatekeeperAppSectionNavReceiver> | null = null
-  #topbarReceiver: RpcStub<GatekeeperAppTopbarReceiver> | null = null
-  readonly #frame: () => HTMLIFrameElement | null
+  readonly #workshop: WorkshopControls
+  #workshopReceiver: RpcStub<GatekeeperAppWorkshopReceiver> | null = null
   #presenting = false
   #theme: GatekeeperAppTheme
   #themeReceiver: RpcStub<GatekeeperAppThemeReceiver> | null = null
-  #viewReceiver: RpcStub<GatekeeperAppViewReceiver> | null = null
   #routeReceiver: RpcStub<GatekeeperAppRouteReceiver> | null = null
   // The app's current route as far as the host knows (reported by the app or pushed to it).
   #route = ''
@@ -188,7 +215,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     routing: AppRouting,
     startTour: StartTour,
     appId: string,
-    frame: () => HTMLIFrameElement | null,
+    workshop: WorkshopControls,
   ) {
     super()
     this.#theme = theme
@@ -210,9 +237,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     this.#routing = routing
     this.#startTour = startTour;
     this.#appId = appId
-    attachAppSectionNav(appId, this)
-    this.#frame = frame
-    attachAppTopbar(appId, this, (id, action, trigger) => this.#activateTopbar(id, action, trigger))
+    this.#workshop = workshop
     attachAppTitle(appId, this)
   }
 
@@ -312,29 +337,65 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     }
   }
 
-  // The app calls this once to learn the «Appearance» view settings and register for later changes.
-  subscribeView(receiver: RpcStub<GatekeeperAppViewReceiver>): AppViewSettings {
-    this.#viewReceiver?.[Symbol.dispose]?.()
+  // The shell-app-only methods below refuse any other app: they reach Workshop pages and session.
+  #requireShell() {
+    if (!this.#workshop.isShell()) throw new Error('Not the shell app.')
+  }
+
+  // The shell app calls this once to learn the Workshop status and register for later changes.
+  subscribeWorkshop(receiver: RpcStub<GatekeeperAppWorkshopReceiver>): WorkshopStatus {
+    this.#requireShell()
+    this.#workshopReceiver?.[Symbol.dispose]?.()
     // The argument stub is disposed when this call returns, so keep our own dup (released in dispose).
-    this.#viewReceiver = receiver.dup()
-    return readViewSettings()
+    this.#workshopReceiver = receiver.dup()
+    return this.#workshop.status()
   }
 
-  #dropViewReceiver(receiver: RpcStub<GatekeeperAppViewReceiver>) {
-    if (this.#viewReceiver !== receiver) return
+  #dropWorkshopReceiver(receiver: RpcStub<GatekeeperAppWorkshopReceiver>) {
+    if (this.#workshopReceiver !== receiver) return
     receiver[Symbol.dispose]?.()
-    this.#viewReceiver = null
+    this.#workshopReceiver = null
   }
 
-  // Push changed view settings to a subscribed app; a no-op until (and unless) the app subscribes.
-  updateView(view: AppViewSettings) {
-    const receiver = this.#viewReceiver
+  // Push a changed Workshop status to the subscribed shell app; a no-op until it subscribes.
+  updateWorkshop(status: WorkshopStatus) {
+    const receiver = this.#workshopReceiver
     if (!receiver) return
     try {
-      Promise.resolve(receiver.setView(view)).catch(() => this.#dropViewReceiver(receiver))
+      Promise.resolve(receiver.setWorkshop(status)).catch(() => this.#dropWorkshopReceiver(receiver))
     } catch {
-      this.#dropViewReceiver(receiver)
+      this.#dropWorkshopReceiver(receiver)
     }
+  }
+
+  openWorkshop(page: unknown): void {
+    this.#requireShell()
+    if (!isWorkshopPage(page)) throw new TypeError('Invalid Workshop page.')
+    this.#workshop.open(page)
+  }
+
+  setThemeMode(mode: unknown): void {
+    this.#requireShell()
+    if (!isWorkshopThemeMode(mode)) throw new TypeError('Invalid theme mode.')
+    this.#workshop.setThemeMode(mode)
+  }
+
+  signOut(): void {
+    this.#requireShell()
+    this.#workshop.signOut()
+  }
+
+  // The sandboxed frame cannot open windows; only http(s) links of bounded length leave through here.
+  openExternal(href: unknown): void {
+    this.#requireShell()
+    if (!isExternalHref(href)) throw new TypeError('Invalid link.')
+    window.open(href, '_blank', 'noopener')
+  }
+
+  setUiLocale(code: unknown): void {
+    this.#requireShell()
+    if (typeof code !== 'string' || !shellUiLocales.some((locale) => locale.code === code)) throw new TypeError('Unknown language.')
+    this.#workshop.setUiLocale(code)
   }
 
   // The app calls this once on start: registers for Workshop-side navigation and learns the route
@@ -356,7 +417,6 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     }
     if (route === this.#route) return
     this.#route = route
-    followAppSectionNav(this.#appId, this, route)
     followAppTitle(this.#appId, this, route)
     this.#unseen = [...this.#unseen.slice(1 - MAX_UNSEEN_ROUTES), route]
     this.#routing.report(route, mode ?? 'replace')
@@ -417,49 +477,9 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     this.#routing.refreshNavigation()
   }
 
-  // The app registers for picks made in the Workshop's section navigation (sidebar tree).
-  subscribeSectionNav(receiver: RpcStub<GatekeeperAppSectionNavReceiver>): void {
-    this.#sectionNavReceiver?.[Symbol.dispose]?.()
-    // The argument stub is disposed when this call returns, so keep our own dup (released in dispose).
-    this.#sectionNavReceiver = receiver.dup()
-    setAppSectionNavReceiver(this.#appId, this, this.#sectionNavReceiver)
-  }
-
-  // The open screen's navigation, validated here (the app is untrusted), kept with the route it is on.
-  setSectionNav(nav: unknown): void {
-    publishAppSectionNav(this.#appId, this, sanitizeAppSectionNav(nav), this.#route)
-  }
-
-  // The app registers for uses of its topbar controls.
-  subscribeTopbar(receiver: RpcStub<GatekeeperAppTopbarReceiver>): void {
-    this.#topbarReceiver?.[Symbol.dispose]?.()
-    this.#topbarReceiver = receiver.dup()
-  }
-
-  // The open screen's topbar controls, validated here (the app is untrusted).
-  setTopbar(controls: unknown): void {
-    publishAppTopbar(this.#appId, this, sanitizeAppTopbar(controls))
-  }
-
   // The open screen's name for the browser tab, validated here (the app is untrusted), kept with the route it is on.
   setTitle(title: unknown): void {
     publishAppTitle(this.#appId, this, sanitizeAppTitle(title), this.#route)
-  }
-
-  // A topbar trigger was used: tell the app where it is in the frame, so the app's picker opens right
-  // under it. An opening picker takes the keyboard (focus moves into the frame).
-  #activateTopbar(id: string, action: AppTopbarAction, trigger: DOMRect) {
-    const frame = this.#frame()
-    const receiver = this.#topbarReceiver
-    if (!frame || !receiver) return
-    const anchor = { left: trigger.left - frame.getBoundingClientRect().left, width: trigger.width }
-    if (!isAppTopbarAnchor(anchor)) return
-    if (action === 'open') frame.focus()
-    try {
-      Promise.resolve(receiver.activateTopbarControl(id, action, anchor)).catch(() => {})
-    } catch {
-      // The frame is gone; its session teardown detaches the controls.
-    }
   }
 
   // Keystrokes inside the iframe never reach the Workshop, so the app forwards ⌘K here.
@@ -525,20 +545,14 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     this.#cancelUserPicker()
     this.#themeReceiver?.[Symbol.dispose]?.()
     this.#themeReceiver = null
-    this.#viewReceiver?.[Symbol.dispose]?.()
-    this.#viewReceiver = null
+    this.#workshopReceiver?.[Symbol.dispose]?.()
+    this.#workshopReceiver = null
     this.#tourLocator?.[Symbol.dispose]?.();
     this.#tourLocator = null;
     this.#routeReceiver?.[Symbol.dispose]?.()
     this.#routeReceiver = null
-    detachAppSectionNav(this.#appId, this)
     detachAppPreload(this.#appId, this)
-    detachAppTopbar(this.#appId, this)
     detachAppTitle(this.#appId, this)
-    this.#topbarReceiver?.[Symbol.dispose]?.()
-    this.#topbarReceiver = null
-    this.#sectionNavReceiver?.[Symbol.dispose]?.()
-    this.#sectionNavReceiver = null
     this.suspendPresentation()
   }
 }
@@ -572,7 +586,7 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
 }) {
   const navigate = useNavigate()
   const router = useRouter()
-  const { authenticatedApi } = useAuthenticatedApi()
+  const { authenticatedApi, logout } = useAuthenticatedApi()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const sessionRef = useRef<{ [Symbol.dispose]?(): void } | null>(null)
   const hostRef = useRef<GatekeeperAppHostImpl | null>(null)
@@ -593,7 +607,7 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
   const nextPickerId = useRef(0)
   const overlayRef = useRef<OverlayState>(null)
   // Push the Workshop's resolved light/dark mode and deployment accent whenever either changes.
-  const { resolvedThemeMode } = useTheme()
+  const { resolvedThemeMode, setThemeMode } = useTheme()
   const configuredAccentColor = useServerConfig()?.accentColor
   const accentColor = configuredAccentColor && isHexColor(configuredAccentColor)
     ? configuredAccentColor
@@ -603,11 +617,16 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
   useEffect(() => {
     hostRef.current?.updateTheme({ mode: resolvedThemeMode, accentColor })
   }, [resolvedThemeMode, accentColor])
-  // Push the «Appearance» density and text size whenever either changes.
-  const { density, textSize } = useViewSettings()
+  // Push the Workshop status to the shell app whenever it changes.
+  const workshopStatus = useWorkshopStatus()
+  const workshopStatusRef = useRef(workshopStatus)
+  workshopStatusRef.current = workshopStatus
   useEffect(() => {
-    hostRef.current?.updateView({ density, textSize })
-  }, [density, textSize])
+    hostRef.current?.updateWorkshop(workshopStatus)
+  }, [workshopStatus])
+  const shellAppId = useShellApp()?.id ?? null
+  const shellAppIdRef = useRef(shellAppId)
+  shellAppIdRef.current = shellAppId
   // The URL route is read when the app subscribes; later changes reach the open app through
   // pushRoute, which filters out the app's own reports. Coming back on screen re-syncs once.
   const routeRef = useRef(route)
@@ -709,8 +728,8 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
   }, [finishUserPicker])
   // The live session reads these at call time, so a changed handler (new stub after a reconnect)
   // never tears the session down.
-  const handlersRef = useRef({ openTarget, openPrompt, resolveWorkspaceTitles, refreshNavigation, navigate, router });
-  handlersRef.current = { openTarget, openPrompt, resolveWorkspaceTitles, refreshNavigation, navigate, router };
+  const handlersRef = useRef({ openTarget, openPrompt, resolveWorkspaceTitles, refreshNavigation, navigate, router, logout, setThemeMode, authenticatedApi });
+  handlersRef.current = { openTarget, openPrompt, resolveWorkspaceTitles, refreshNavigation, navigate, router, logout, setThemeMode, authenticatedApi };
 
   useEffect(() => {
     connectedRef.current = false
@@ -758,12 +777,22 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
           requestTour({
             key: `app:${gatekeeperVendorId}:${tour.id}`,
             tour,
-            route: { kind: "app", appId: gatekeeperVendorId },
+            route: { appId: gatekeeperVendorId },
             replay,
             locateFrame: (anchor, reveal) => locateInFrame(locator, iframeRef.current, anchor, reveal),
           }),
         gatekeeperVendorId,
-        () => iframeRef.current,
+        {
+          isShell: () => shellAppIdRef.current === gatekeeperVendorId,
+          status: () => workshopStatusRef.current,
+          open: (page) => void handlersRef.current.navigate({ to: WORKSHOP_PAGE_PATHS[page] }),
+          setThemeMode: (mode) => handlersRef.current.setThemeMode(mode),
+          signOut: () => handlersRef.current.logout(),
+          setUiLocale: (code) => {
+            switchShellUiLocale(handlersRef.current.authenticatedApi, code)
+              .catch((err: unknown) => logRpcFailure('Failed to save the language:', err))
+          },
+        },
       )
       hostRef.current = host
       sessionRef.current = newMessagePortRpcSession(port, host, {

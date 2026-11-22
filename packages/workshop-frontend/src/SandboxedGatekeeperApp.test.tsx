@@ -63,6 +63,17 @@ vi.mock("./ServerConfigContext", () => ({
   useServerConfig: () => ({ accentColor: "#7c3aed" }),
 }));
 
+vi.mock("./features/shell-app/useShellApp", () => ({
+  useShellApp: () => null,
+}));
+
+vi.mock("./features/shell-app/workshopStatus", () => ({
+  useWorkshopStatus: () => ({
+    userName: "Ada", isAdmin: false, siteName: "Workshop", notice: "", unreadChats: 0,
+    connectionLost: false, themeMode: "system", uiLocale: "en", uiLocales: [],
+  }),
+}));
+
 vi.mock("./errorReporting", () => ({
   forwardTrustedFrameError: () => false,
 }));

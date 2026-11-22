@@ -6,7 +6,6 @@ import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, 
 import type { GatekeeperAppInfo } from '@gadgets/workshop-shared/api';
 import * as appHost from "./app-host-fanout.js";
 import { compareGatekeeperOrder } from "@gadgets/workshop-shared/gatekeeper";
-import { sanitizeAppEntries } from "@gadgets/workshop-shared/app-host";
 import { shouldAutoProvisionAccount, ambientGatekeeperMode } from "./provisioning-policy.js";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
@@ -2405,7 +2404,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
             icon: account.description.providesUi!.icon,
             group: vendor?.group,
             order: vendor?.order,
-            entries: sanitizeAppEntries(vendor?.entries),
+            ...(account.description.providesUi!.shell ? { shell: true as const } : {}),
           };
         })
         .toSorted(compareGatekeeperOrder);
@@ -2529,20 +2528,6 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /** Record search of one management app (AuthenticatedApi.searchApp). */
   async searchApp(context: ActorContext, appId: string, query: string) {
     return appHost.searchApp(await this.#appHostAccounts(), context, appId, query);
-  }
-
-  /** Workplace switch of one management app (AuthenticatedApi.selectAppWorkplace). */
-  async selectAppWorkplace(context: ActorContext, appId: string, workplaceId: string) {
-    await appHost.selectAppWorkplace(await this.#appHostAccounts(), context, appId, workplaceId);
-  }
-
-  /** Topbar inbox (AuthenticatedApi.getInbox). */
-  async getInbox(context: ActorContext) {
-    return appHost.getInbox(await this.#appHostAccounts(), context);
-  }
-
-  async markInboxRead(context: ActorContext, ids: string[]) {
-    await appHost.markInboxRead(await this.#appHostAccounts(), context, ids);
   }
 
   /** Work queues of the management apps (AuthenticatedApi.getWork). */

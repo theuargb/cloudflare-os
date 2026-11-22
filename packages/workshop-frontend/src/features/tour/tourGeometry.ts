@@ -1,4 +1,4 @@
-import type { HostTourAnchor, TourRect, TourSide } from '@gadgets/workshop-shared/tour'
+import type { TourRect, TourSide } from '@gadgets/workshop-shared/tour'
 
 type Size = { width: number; height: number }
 
@@ -9,22 +9,6 @@ const MARGIN = 12
 
 const OPPOSITE: Record<TourSide, TourSide> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }
 const SIDES: readonly TourSide[] = ['right', 'bottom', 'left', 'top']
-const CLIPPING_OVERFLOW = /auto|scroll|hidden|clip/
-
-/**
- * The first rendered element of a host anchor (or of a sidebar group by its default title). Hidden
- * copies (the desktop rail below `md`, the brand-row button while collapsed) and anything inside an
- * inert subtree are skipped.
- */
-export const findHostTarget = (target: { host: HostTourAnchor } | { hostGroup: string }): HTMLElement | null => {
-  const selector = 'host' in target
-    ? `[data-tour="${target.host}"]`
-    : `[data-tour="sidebar-group"][data-tour-group="${CSS.escape(target.hostGroup)}"]`
-  for (const element of document.querySelectorAll<HTMLElement>(selector)) {
-    if (element.getClientRects().length > 0 && !element.closest('[inert]')) return element
-  }
-  return null
-}
 
 export const intersectRects = (a: TourRect, b: TourRect): TourRect | null => {
   const left = Math.max(a.left, b.left)
@@ -32,20 +16,6 @@ export const intersectRects = (a: TourRect, b: TourRect): TourRect | null => {
   const right = Math.min(a.left + a.width, b.left + b.width)
   const bottom = Math.min(a.top + a.height, b.top + b.height)
   return right > left && bottom > top ? { left, top, width: right - left, height: bottom - top } : null
-}
-
-/** The part of `element` the user can see: clipped by scrolling ancestors and the viewport. */
-export const visibleRect = (element: Element): TourRect | null => {
-  const { left, top, width, height } = element.getBoundingClientRect()
-  let rect: TourRect | null = { left, top, width, height }
-  for (let parent = element.parentElement; parent && rect; parent = parent.parentElement) {
-    const style = getComputedStyle(parent)
-    if (CLIPPING_OVERFLOW.test(style.overflowX) || CLIPPING_OVERFLOW.test(style.overflowY)) {
-      const box = parent.getBoundingClientRect()
-      rect = intersectRects(rect, { left: box.left, top: box.top, width: box.width, height: box.height })
-    }
-  }
-  return rect && intersectRects(rect, { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight })
 }
 
 /** Equal within half a pixel: re-measuring a still target must not re-render the overlay. */

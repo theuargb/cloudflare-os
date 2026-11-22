@@ -1,4 +1,4 @@
-// The signed-in user's UI preferences (sidebar layout, finished tours, gatekeeper app preferences),
+// The signed-in user's UI preferences (finished tours, gatekeeper app preferences, UI language),
 // kept per user on the server. Loaded once before the shell renders (or seeded from the previous
 // visit's boot snapshot so the shell renders at once, then replaced by the server copy), held in
 // memory and written through key by key, so every browser of the user shows the same state.

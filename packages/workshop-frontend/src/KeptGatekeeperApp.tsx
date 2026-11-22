@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import type { AppRouteMode } from '@gadgets/workshop-shared/app-host'
 import GatekeeperAppPage from './GatekeeperAppPage'
@@ -8,14 +8,19 @@ import { trackAppHistory } from './features/app-history/appHistory'
 type ShownApp = { appId: string, route: string }
 
 type KeptAppState = {
-  /** The last app shown; it stays mounted (hidden) after the user leaves its route. */
+  /** The kept app: the last one shown, or the pinned one. It stays mounted after its route is left. */
   app: ShownApp | null,
-  /** Whether the app route is on screen. */
+  /** With a pinned app: another app opened over it (its route is on screen), else null. */
+  other: ShownApp | null,
+  /** Whether an app route is on screen. */
   active: boolean,
+  /** The pinned app's last route ('' = its start screen), also while it is off screen. */
+  lastRoute: string,
+  /** The pinned app's id, if any. */
+  pinned: string | undefined,
   show: (app: ShownApp) => void,
   hide: () => void,
-  /** Mounts `app` hidden when no app is kept yet. */
-  warm: (app: ShownApp) => void,
+  recordRoute: (route: string) => void,
 }
 
 const KeptAppContext = createContext<KeptAppState | null>(null)
@@ -30,30 +35,50 @@ function useKeptApp(): KeptAppState {
 const LAST_APP_KEY = 'gadgets:last-app'
 
 /**
- * Holds the last opened gatekeeper app across Workshop routes, so returning to it from chat or any
- * other page shows it at once, at the screen it was left on, without reloading the frame. At start
- * the app last opened on the previous visit boots hidden, unless a route already shows an app.
+ * Holds a gatekeeper app across Workshop routes, so returning to it from chat or any other page
+ * shows it at once, at the screen it was left on, without reloading the frame.
+ *
+ * Without `pinned` the kept app is the last one opened; at start the app last opened on the previous
+ * visit boots hidden, unless a route already shows an app. With `pinned` (the shell app) that app is
+ * mounted from the start and never replaced; another app opened by its route shows over it.
  */
-export function KeptGatekeeperAppProvider({ children }: { children: ReactNode }) {
+export function KeptGatekeeperAppProvider({ pinned, children }: { pinned?: string, children: ReactNode }) {
   const router = useRouter()
-  const [app, setApp] = useState<ShownApp | null>(null)
+  const [app, setApp] = useState<ShownApp | null>(() => (pinned ? { appId: pinned, route: '' } : null))
+  const [other, setOther] = useState<ShownApp | null>(null)
   const [active, setActive] = useState(false)
+  const [lastRoute, setLastRoute] = useState('')
   // Which app screen each history entry shows, so an app's «back» can tell the previous screen.
   useEffect(() => trackAppHistory(router), [router])
   const show = useCallback((next: ShownApp) => {
-    setApp((current) => (current?.appId === next.appId && current.route === next.route ? current : next))
+    const keep = (current: ShownApp | null) =>
+      current?.appId === next.appId && current.route === next.route ? current : next
+    if (pinned && next.appId !== pinned) {
+      setOther(keep)
+    } else {
+      setApp(keep)
+      setOther(null)
+      if (pinned) setLastRoute(next.route)
+      else try { localStorage.setItem(LAST_APP_KEY, next.appId) } catch { /* storage unavailable */ }
+    }
     setActive(true)
-    try { localStorage.setItem(LAST_APP_KEY, next.appId) } catch { /* storage unavailable */ }
+  }, [pinned])
+  const hide = useCallback(() => {
+    setActive(false)
+    setOther(null)
   }, [])
-  const hide = useCallback(() => setActive(false), [])
-  const warm = useCallback((next: ShownApp) => setApp((current) => current ?? next), [])
   // Runs after the routes' effects (children first), so an app route's `show` wins over this.
   useEffect(() => {
+    if (pinned) return
     let last: string | null = null
     try { last = localStorage.getItem(LAST_APP_KEY) } catch { /* storage unavailable */ }
-    if (last) warm({ appId: last, route: '' })
-  }, [warm])
-  return <KeptAppContext.Provider value={{ app, active, show, hide, warm }}>{children}</KeptAppContext.Provider>
+    if (last) setApp((current) => current ?? { appId: last, route: '' })
+  }, [pinned])
+  const value = useMemo<KeptAppState>(
+    () => ({ app, other, active, lastRoute, pinned, show, hide, recordRoute: setLastRoute }),
+    [app, other, active, lastRoute, pinned, show, hide],
+  )
+  return <KeptAppContext.Provider value={value}>{children}</KeptAppContext.Provider>
 }
 
 /** Called by the app route: puts the app on screen at `route`, and takes it off screen on leave. */
@@ -65,41 +90,58 @@ export function useShowGatekeeperApp(appId: string, route: string): void {
   useEffect(() => hide, [hide])
 }
 
-/**
- * Boots an app hidden at `route` before the user opens it (a sidebar module row was expanded), so
- * its frame, session and the route's code are ready when a page is picked. Only while no app is
- * kept: a kept app is never replaced off screen.
- */
-export function useWarmGatekeeperApp(): (appId: string, route: string) => void {
-  const { warm } = useKeptApp()
-  return useCallback((appId: string, route: string) => warm({ appId, route }), [warm])
+/** The pinned app's last route: where closing a Workshop page over it returns. */
+export function useShellReturnRoute(): string {
+  return useKeptApp().lastRoute
 }
 
 /**
- * The kept app, rendered by the shell over its content area. Switching to another app replaces it
- * (the page is keyed by app id); leaving the shell (sign-out, the fullscreen editor) unmounts it.
+ * Mirrors an app's navigation into the URL while `onScreen`: a new screen pushes a history entry,
+ * a params-only change replaces it. Off screen the navigation stays inside the app.
  */
-export function KeptGatekeeperApp() {
-  const { app, active } = useKeptApp()
+function useMirrorRoute(appId: string | undefined, onScreen: boolean, record?: (route: string) => void) {
   const navigate = useNavigate()
-  const activeRef = useRef(active)
-  activeRef.current = active
-  const appId = app?.appId
-  // Mirror the app's navigation into the URL while it is on screen: a new screen pushes a history
-  // entry, a params-only change replaces it. A hidden app's navigation stays inside the app.
-  const onRouteChange = useCallback((next: string, mode: AppRouteMode) => {
-    if (!activeRef.current || !appId) return
+  const onScreenRef = useRef(onScreen)
+  onScreenRef.current = onScreen
+  return useCallback((next: string, mode: AppRouteMode) => {
+    record?.(next)
+    if (!onScreenRef.current || !appId) return
     void navigate({
       to: '/gatekeepers/$appId',
       params: { appId },
       search: { at: next || undefined },
       replace: mode !== 'push',
     })
-  }, [navigate, appId])
+  }, [navigate, appId, record])
+}
+
+/**
+ * The kept app, rendered by the layout over its content area. Without a pinned app, switching to
+ * another app replaces it (the page is keyed by app id); leaving the layout (sign-out, the
+ * fullscreen editor) unmounts it. The pinned app is always rendered; another app layers over it.
+ */
+export function KeptGatekeeperApp() {
+  const { app, other, active, pinned, recordRoute } = useKeptApp()
+  const onRouteChange = useMirrorRoute(app?.appId, active && !other, pinned ? recordRoute : undefined)
+  const onOtherRouteChange = useMirrorRoute(other?.appId, active)
   if (!app) return null
+  if (!pinned) {
+    return (
+      <div className={active ? 'absolute inset-0' : 'hidden'}>
+        <GatekeeperAppPage key={app.appId} appId={app.appId} route={app.route} visible={active} onRouteChange={onRouteChange} />
+      </div>
+    )
+  }
   return (
-    <div className={active ? 'absolute inset-0' : 'hidden'}>
-      <GatekeeperAppPage key={app.appId} appId={app.appId} route={app.route} visible={active} onRouteChange={onRouteChange} />
-    </div>
+    <>
+      <div className="absolute inset-0">
+        <GatekeeperAppPage appId={app.appId} route={app.route} visible onRouteChange={onRouteChange} />
+      </div>
+      {other && (
+        <div className="absolute inset-0 z-20 bg-kumo-base">
+          <GatekeeperAppPage key={other.appId} appId={other.appId} route={other.route} visible={active} onRouteChange={onOtherRouteChange} />
+        </div>
+      )}
+    </>
   )
 }

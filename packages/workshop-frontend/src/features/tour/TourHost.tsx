@@ -1,28 +1,23 @@
 import { useCallback, useEffect } from 'react'
 import { useRouterState } from '@tanstack/react-router'
 import { useOptionalAuthenticatedApi } from '../../AuthContext'
-import { homeTourRequest } from './homeTour'
 import { markTourCompleted, readCompletedTours } from './tourProgress'
-import { activateTour, discardTour, finishTour, requestTour, routeMatches, useTourState } from './tourStore'
+import { activateTour, discardTour, finishTour, routeMatches, useTourState } from './tourStore'
 import TourOverlay from './TourOverlay'
 
-/** Lets async content (sidebar navigation, the app frame's first screen) settle before a tour measures it. */
+/** Lets async content (the app frame's first screen) settle before a tour measures it. */
 const AUTO_START_DELAY_MS = 800
 /** A replay follows a click: lets the menu close and a route the replay navigated to render. */
 const REPLAY_DELAY_MS = 300
 
 /**
  * Runs the queued tours one at a time, each only on its own route and only while the user has not
- * finished its current version (replays excepted). Mounted once in the app shell.
+ * finished its current version (replays excepted). Mounted once by the shell app layout.
  */
 export default function TourHost() {
   const { pending, active } = useTourState()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const userId = useOptionalAuthenticatedApi()?.currentUser?.id ?? null
-
-  useEffect(() => {
-    requestTour(homeTourRequest(false))
-  }, [])
 
   const candidate = pending.find((request) => routeMatches(request.route, pathname)) ?? null
   useEffect(() => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import type { TourRect, TourStep } from '@gadgets/workshop-shared/tour'
 import TourCard from './TourCard'
-import { findHostTarget, padRect, placeCard, sameRect, visibleRect } from './tourGeometry'
+import { padRect, placeCard, sameRect } from './tourGeometry'
 import type { TourRequest } from './tourStore'
 
 /** Room around the target inside the highlight. */
@@ -44,13 +44,8 @@ export default function TourOverlay({ request, onFinish }: TourOverlayProps) {
 
   const resolve = useCallback(
     async (step: TourStep, reveal: boolean): Promise<Resolved> => {
-      const target = step.target
-      if (!target) return 'center'
-      if ('frame' in target) return (await request.locateFrame?.(target.frame, reveal)) ?? null
-      const element = findHostTarget(target)
-      if (!element) return null
-      if (reveal) element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-      return visibleRect(element)
+      if (!step.target) return 'center'
+      return (await request.locateFrame(step.target.frame, reveal)) ?? null
     },
     [request],
   )
@@ -111,58 +106,27 @@ export default function TourOverlay({ request, onFinish }: TourOverlayProps) {
   }, [available, enter, shown])
   const close = useCallback(() => onFinishRef.current(true), [])
 
-  // Follow the target while the layout moves. Host targets: their own size, window resize and any
-  // scroll; frame targets: window resize (the frame reports nothing else). No polling.
+  // Follow the target while the layout moves: on window resize (the frame reports nothing else). No polling.
   useEffect(() => {
     const target = current?.target
     if (!shown || !target) return
     let frame = 0
     const update = (rect: TourRect | null) =>
       setShown((prev) => (prev && prev.position === shown.position && !sameRect(prev.rect, rect) ? { ...prev, rect } : prev))
-    if ('frame' in target) {
-      const remeasure = () => {
-        cancelAnimationFrame(frame)
-        frame = requestAnimationFrame(() => {
-          void request.locateFrame?.(target.frame, false).then((rect) => {
-            if (rect) update(rect)
-          })
-        })
-      }
-      window.addEventListener('resize', remeasure)
-      return () => {
-        cancelAnimationFrame(frame)
-        window.removeEventListener('resize', remeasure)
-      }
-    }
-    let observed = findHostTarget(target)
     const remeasure = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        const element = findHostTarget(target)
-        const rect = element && visibleRect(element)
-        if (!element || !rect) {
-          void enter(shown.position, 1, available.filter((_, index) => index !== shown.position))
-          return
-        }
-        if (element !== observed) {
-          if (observed) observer.unobserve(observed)
-          observer.observe(element)
-          observed = element
-        }
-        update(rect)
+        void request.locateFrame(target.frame, false).then((rect) => {
+          if (rect) update(rect)
+        })
       })
     }
-    const observer = new ResizeObserver(remeasure)
-    if (observed) observer.observe(observed)
     window.addEventListener('resize', remeasure)
-    window.addEventListener('scroll', remeasure, { capture: true, passive: true })
     return () => {
       cancelAnimationFrame(frame)
-      observer.disconnect()
       window.removeEventListener('resize', remeasure)
-      window.removeEventListener('scroll', remeasure, { capture: true })
     }
-  }, [available, current, enter, request, shown?.position])
+  }, [current, request, shown?.position])
 
   useEffect(() => {
     const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })

@@ -1,4 +1,4 @@
-// Bounds of the user's UI preferences (sidebar layout, finished tours, gatekeeper app preferences),
+// Bounds of the user's UI preferences (finished tours, gatekeeper app preferences, UI language),
 // stored as one key → string map in the user's Durable Object. Values come from the browser and, for
 // `app:*` keys, from untrusted app frames, so every write is validated and the whole map is capped.
 

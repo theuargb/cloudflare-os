@@ -11,6 +11,10 @@ import { HANDOFF_PATH } from '../connectHandoff'
 import { FeatureFlagsProvider } from '../FeatureFlagsContext'
 import Header from '../components/Header'
 import AppShell from '../components/AppShell/AppShell'
+import { KeptGatekeeperApp, KeptGatekeeperAppProvider } from '../KeptGatekeeperApp'
+import TourHost from '../features/tour/TourHost'
+import ShellAppLayout from '../features/shell-app/ShellAppLayout'
+import { useShellApp } from '../features/shell-app/useShellApp'
 import LoginPage from '../LoginPage'
 import OnboardingWizard from '../OnboardingWizard'
 import AccountSelectionModal from '../components/billing/AccountSelectionModal'
@@ -37,7 +41,7 @@ function RootComponent() {
   // The chrome follows the rendered leaf match, not `location`: the router moves `location` to the
   // next URL while the previous route is still rendered (lazy chunk, loaders), so switching the
   // chrome on `location` would re-parent that route outside its shell (e.g. the gatekeeper app
-  // route outside the AppShell's KeptGatekeeperAppProvider when leaving for the workspace editor).
+  // route outside the KeptGatekeeperAppProvider when leaving for the workspace editor).
   const pathname = useMatches({ select: (matches) => matches[matches.length - 1]?.pathname ?? "/" })
   const workspace = useMatch({ from: '/workspace/$id', shouldThrow: false })
 
@@ -166,6 +170,7 @@ function AuthenticatedShell({
   authenticatedApi: RpcStub<AuthenticatedApi>
   isWorkspaceEditor: boolean
 }) {
+  const shellApp = useShellApp()
   // The previous visit's snapshot of this session paints the shell at once; the server answers refresh it.
   const [snapshot] = useState(() => {
     const stored = readBootSnapshot()
@@ -209,21 +214,35 @@ function AuthenticatedShell({
     return <OnboardingWizard onComplete={() => setOnboardingNeeded(false)} />
   }
 
-  // Normal app shell. The workspace editor is rendered fullscreen (no chrome); everything else
-  // gets the persistent left-rail AppShell. Connection loss is surfaced by a chip in whichever of
-  // those two top bars is showing, never by a banner that reflows the page (see ReconnectingChip).
-  const fullscreen = isWorkspaceEditor
+  // A shell app owns the chrome: it fills the window and Workshop pages open over it (chats in a
+  // side panel). Otherwise the workspace editor renders fullscreen (no chrome) and everything else
+  // gets the persistent left-rail AppShell, with the kept gatekeeper app over its content area.
+  // Connection loss is surfaced by a chip in whichever top bar is showing (see ReconnectingChip).
+  if (shellApp) {
+    return (
+      <>
+        <AccountSelectionModal />
+        <ShellAppLayout app={shellApp} />
+      </>
+    )
+  }
   return (
     <>
       <AccountSelectionModal />
-      {fullscreen ? (
+      {isWorkspaceEditor ? (
         <main className="h-full min-h-0">
           <Outlet />
         </main>
       ) : (
-        <AppShell>
-          <Outlet />
-        </AppShell>
+        <KeptGatekeeperAppProvider>
+          <AppShell>
+            <div className="relative h-full min-h-0">
+              <Outlet />
+              <KeptGatekeeperApp />
+            </div>
+          </AppShell>
+          <TourHost />
+        </KeptGatekeeperAppProvider>
       )}
     </>
   )

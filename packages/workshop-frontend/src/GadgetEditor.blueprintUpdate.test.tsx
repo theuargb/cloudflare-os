@@ -269,6 +269,9 @@ async function openEditor(screen: 'phone' | 'desktop') {
     configurable: true,
     value: (query: string) => ({ matches: screen === 'phone' && query === '(width < 48rem)' }),
   })
+  // The editor picks its layout from its own width (it is a size container).
+  const width = screen === 'phone' ? 375 : 1280
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, width, 800))
   await act(async () => { root.render(<GadgetEditor />) })
 }
 
@@ -318,6 +321,7 @@ afterEach(() => {
   delete GADGET.upstream
   if (previousMatchMedia) Object.defineProperty(window, 'matchMedia', previousMatchMedia)
   else Reflect.deleteProperty(window, 'matchMedia')
+  vi.restoreAllMocks()
 })
 
 describe('GadgetEditor, offering an update from a blueprint', () => {

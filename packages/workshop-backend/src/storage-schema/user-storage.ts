@@ -311,7 +311,7 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       quickModel: <string | null>null,
       preferredModel: <string | null>null,
       onboardingCompleted: false,
-      // Small UI preferences of the user (sidebar layout, finished tours, gatekeeper app preferences),
+      // Small UI preferences of the user (finished tours, gatekeeper app preferences, UI language),
       // key → string value; validated and bounded by ui-preferences.ts.
       uiPreferences: <Record<string, string>>{},
 

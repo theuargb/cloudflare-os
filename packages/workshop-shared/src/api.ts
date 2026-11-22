@@ -28,7 +28,7 @@ import { AccountDescription, ActionKind, ActionDescription, AgentCatalog, Avatar
 import type { VendorGroup } from "./gatekeeper.js";
 import type { BytesRef, CodeChange } from "./code-change.js";
 import type { GitOid } from "./gatekeeper.js";
-import type { AppInbox, AppNavigation, AppSearchHit, AppEntry, AppWork } from "./app-host.js";
+import type { AppNavigation, AppSearchHit, AppWork } from "./app-host.js";
 import type { UiFeatureFlags } from "./feature-flags.js";
 
 export const SERVICE_SALT = new Uint8Array([
@@ -938,7 +938,7 @@ export interface AuthenticatedApi extends RpcTarget {
   /** Mark the onboarding wizard as completed. */
   completeOnboarding(): Promise<void>;
 
-  /** The user's UI preferences (sidebar layout, finished tours, gatekeeper app preferences), key → value. */
+  /** The user's UI preferences (finished tours, gatekeeper app preferences, UI language), key → value. */
   getUiPreferences(): Promise<Record<string, string>>;
 
   /** Set one UI preference; null deletes it. Keys match /^[a-z][a-z0-9.:-]{0,79}$/, values ≤ 32768 chars. */
@@ -1315,8 +1315,7 @@ export interface AuthenticatedApi extends RpcTarget {
   ): Promise<GatekeeperUserSelection | null>;
 
   /**
-   * Launcher actions of every UI-providing gatekeeper: the Workshop topbar menus (by `menu`) and
-   * search (⌘K) fan out to each providesUi account's `getAppNavigation()` in parallel with a
+   * Launcher actions of every UI-providing gatekeeper: the launcher (⌘K) fans out to each providesUi account's `getAppNavigation()` in parallel with a
    * per-app timeout, returning whichever apps respond. An app that is missing the method, throws,
    * or exceeds the deadline contributes empty `actions`. Each app's actions are validated and
    * truncated.
@@ -1329,23 +1328,7 @@ export interface AuthenticatedApi extends RpcTarget {
    */
   searchApp(appId: string, query: string): Promise<AppSearchHit[]>;
 
-  /**
-   * Switch the workplace of one UI-providing gatekeeper (the topbar switcher published in
-   * `AppNavigation.workplaces`). Rejects an unknown app, an invalid id or an id the app refuses;
-   * on success the caller refetches `listAppNavigation()`.
-   */
-  selectAppWorkplace(appId: string, workplaceId: string): Promise<void>;
-
-  /**
-   * The topbar inbox from the deployment's inbox provider (the first account whose description sets
-   * `providesInbox`), validated and truncated; null when there is no provider.
-   */
-  getInbox(): Promise<GatekeeperInbox | null>;
-
-  /** Mark entries of the topbar inbox read at the provider; an empty `ids` marks all of them. */
-  markInboxRead(ids: string[]): Promise<void>;
-
-  /** Work queues of every UI-providing gatekeeper (home screen and launcher), validated and truncated; apps without queues are omitted. */
+  /** Work queues of every UI-providing gatekeeper (launcher), validated and truncated; apps without queues are omitted. */
   getWork(): Promise<GatekeeperWork[]>;
 
   // --- Deployment admin ---
@@ -1389,12 +1372,12 @@ export type GatekeeperAppInfo = {
   group?: VendorGroup;
   /** Default position (VendorDescription.order). */
   order?: number;
-  /** Sidebar rows (VendorDescription.entries): one per business area; empty for a single-row app. */
-  entries?: AppEntry[];
+  /** The app replaces the Workshop chrome (AccountDescription.providesUi.shell). */
+  shell?: true;
 };
 
 /**
- * One management app's navigation (topbar menus, ⌘K); app title and icon come from GatekeeperAppInfo.
+ * One management app's navigation (⌘K); app title and icon come from GatekeeperAppInfo.
  * Empty when the app has none, failed, or did not answer in time.
  */
 export type GatekeeperAppNavigation = AppNavigation & {
@@ -1405,12 +1388,6 @@ export type GatekeeperAppNavigation = AppNavigation & {
 /** One app's work queues (AuthenticatedApi.getWork). */
 export type GatekeeperWork = AppWork & {
   /** The vendor id (same as GatekeeperAppInfo.id). */
-  appId: string;
-};
-
-/** The topbar inbox (AuthenticatedApi.getInbox) with the provider app it came from. */
-export type GatekeeperInbox = AppInbox & {
-  /** The provider's vendor id (same as GatekeeperAppInfo.id): "All notifications" opens this app. */
   appId: string;
 };
 

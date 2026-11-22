@@ -17,7 +17,7 @@
 // `Adapter` type is the root interface implemented by the service binding.
 
 import type { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
-import type { AppEntry, AppInbox, AppNavigation, AppSearchHit, AppWork } from "./app-host.js";
+import type { AppNavigation, AppSearchHit, AppWork } from "./app-host.js";
 
 /**
  * A pagination cursor.
@@ -87,13 +87,6 @@ export type VendorDescription = {
 
   /** Default position: `group.order` + index inside the group (e.g. 101, 110). Lower first. */
   order?: number;
-
-  /**
-   * Sidebar rows of an app that serves several business areas: one row per entry instead of one for
-   * the app (e.g. a trade module's "Purchases" and "Sales"). Vendor-level like `group`/`order`, so
-   * it follows module upgrades. Fewer than two valid entries are ignored (see sanitizeAppEntries).
-   */
-  entries?: AppEntry[];
 }
 
 type Ordered = { group?: VendorGroup; order?: number };
@@ -318,16 +311,12 @@ export type AccountDescription = {
   singleton?: { tsType: string };
 
   /**
-   * If set, this account feeds the Workshop topbar inbox (bell) through GatekeeperUser.getInbox and
-   * .markInboxRead. The first account declaring it is the deployment's inbox provider.
-   */
-  providesInbox?: boolean;
-
-  /**
    * If set, this account has a full-page management UI (see GatekeeperUser.startAppUi). The Workshop
-   * surfaces it as a nav entry / page using this title.
+   * surfaces it as a nav entry / page using this title. `shell`: the app replaces the Workshop chrome:
+   * the Workshop shows it full-bleed and keeps only its overlays and pages (GatekeeperAppHost
+   * subscribeWorkshop and the methods after it).
    */
-  providesUi?: { title: string; icon?: AvatarImage };
+  providesUi?: { title: string; icon?: AvatarImage; shell?: true };
 }
 
 /** Describes metadata about a specific instance of a resource. Returned by Gatekeeper.describe(). */
@@ -1131,27 +1120,12 @@ export interface GatekeeperUser extends WorkerEntrypoint {
   searchApp?(context: ActorContext, request: { query: string; limit: number }): Promise<AppSearchHit[]>;
 
   /**
-   * Launcher actions of the account's management UI (Workshop topbar menus by `menu`, and ⌘K).
+   * Launcher actions of the account's management UI (⌘K, typed by `menu`).
    * Called on demand, not declared in describe(), because the stored description is not refreshed
    * on redeploy. The account filters by the actor's access. Accounts without the method contribute
    * nothing.
    */
   getAppNavigation?(context: ActorContext): Promise<AppNavigation>;
-
-  /**
-   * Switch the actor's workplace (AppNavigation.workplaces); the next getAppNavigation reflects it.
-   * Throws on an unknown or unavailable id. Called only on accounts whose description sets `providesUi`.
-   */
-  selectAppWorkplace?(context: ActorContext, workplaceId: string): Promise<void>;
-
-  /**
-   * The actor's inbox for the topbar bell: the unread total and at most `limit` latest entries.
-   * Called only on accounts whose description sets `providesInbox`.
-   */
-  getInbox?(context: ActorContext, limit: number): Promise<AppInbox>;
-
-  /** Mark the actor's inbox entries read; an empty `ids` marks all of them. */
-  markInboxRead?(context: ActorContext, ids: string[]): Promise<void>;
 
   /**
    * The actor's work queues for the Workshop home screen and the launcher: what waits for them in the
