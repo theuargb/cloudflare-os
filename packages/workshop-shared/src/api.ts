@@ -52,6 +52,24 @@ export function normalizeUsername(username: string): string {
 }
 
 /**
+ * Canonical form of a sign-in identity: a normalized username (see normalizeUsername), or an email
+ * kept exactly as given, since Cloudflare Access and gatekeeper sign-in key an account by the email
+ * as the identity provider spells it. Throws a SIGN_IN_ERROR_CODES.invalidIdentity error otherwise.
+ */
+export function normalizeSignIn(value: string): { kind: "username" | "email"; identity: string } {
+  const trimmed = value.trim();
+  if (trimmed.includes("@")) {
+    if (!/^[^@\s]+@[^@\s]+$/.test(trimmed)) throw createSignInError(SIGN_IN_ERROR_CODES.invalidIdentity);
+    return { kind: "email", identity: trimmed };
+  }
+  try {
+    return { kind: "username", identity: normalizeUsername(trimmed) };
+  } catch {
+    throw createSignInError(SIGN_IN_ERROR_CODES.invalidIdentity);
+  }
+}
+
+/**
  * How a connect, reconnect, ensure-resources or sign-in flow starts, as returned by
  * `AuthenticatedApi.connectAccount()` and its siblings. `url` is the gatekeeper's flow URL, which
  * the Workshop opens as a disowned popup. `nonce` is a 64-lowercase-hex secret minted for this
@@ -128,6 +146,24 @@ export interface PublicApi extends RpcTarget {
    * be used to authenticate the user.
    */
   authenticateFromCfAccess(): Promise<AuthenticatedApi>;
+
+  /**
+   * What authenticateFromCfAccess() would do for this request's Cloudflare Access email: open an
+   * existing account (the email's own, or the one the email is linked to) or create one, and
+   * whether the client should first offer linkAccessToPasswordAccount(). Throws like
+   * authenticateFromCfAccess() without an Access session.
+   */
+  getAccessSignInState(): Promise<AccessSignInState>;
+
+  /**
+   * Link this request's Cloudflare Access email to an existing password account, proven by its
+   * username and password hash (hashed as login() describes), and sign in to that account. From
+   * then on authenticateFromCfAccess() opens it for the email. Throws a SIGN_IN_ERROR_CODES error:
+   * `wrongPassword` for an unknown username or a wrong password, `identityHasAccount` when the
+   * email already has an account of its own (an admin merges the two with AdminApi.mergeAccounts),
+   * `identityTaken` when it is already linked to another account.
+   */
+  linkAccessToPasswordAccount(username: string, passwordHash: Uint8Array): Promise<AuthenticatedApi>;
 
   /**
    * Login with username and password.
@@ -931,6 +967,44 @@ export const createAdminAccessError = adminAccessErrors.create;
 /** Reads the machine-readable code from an expected admin-access refusal. */
 export const getAdminAccessErrorCode = adminAccessErrors.getCode;
 
+/** Stable error codes attached to expected refusals of account sign-in changes: linking a
+ * Cloudflare Access email or a username to an account, adding a password sign-in, and the
+ * AdminApi sign-in methods (linkSignIn, unlinkSignIn, setTemporaryPassword, mergeAccounts). */
+export const SIGN_IN_ERROR_CODES = {
+  wrongPassword: "SIGN_IN_WRONG_PASSWORD",
+  identityHasAccount: "SIGN_IN_IDENTITY_HAS_ACCOUNT",
+  identityTaken: "SIGN_IN_IDENTITY_TAKEN",
+  passwordExists: "SIGN_IN_PASSWORD_EXISTS",
+  passwordUsernameFixed: "SIGN_IN_PASSWORD_USERNAME_FIXED",
+  mergedPermanent: "SIGN_IN_MERGED_PERMANENT",
+  accountNotFound: "SIGN_IN_ACCOUNT_NOT_FOUND",
+  invalidIdentity: "SIGN_IN_INVALID_IDENTITY",
+} as const;
+
+/** An expected refusal code from SIGN_IN_ERROR_CODES. */
+export type SignInErrorCode = typeof SIGN_IN_ERROR_CODES[keyof typeof SIGN_IN_ERROR_CODES];
+
+const signInErrors = codedErrorFamily<SignInErrorCode>({
+  [SIGN_IN_ERROR_CODES.wrongPassword]: "Incorrect username or password.",
+  [SIGN_IN_ERROR_CODES.identityHasAccount]:
+      "This sign-in is an account of its own. An administrator can merge the two accounts.",
+  [SIGN_IN_ERROR_CODES.identityTaken]: "This sign-in is linked to another account.",
+  [SIGN_IN_ERROR_CODES.passwordExists]: "This account already has a password sign-in.",
+  [SIGN_IN_ERROR_CODES.passwordUsernameFixed]:
+      "An account created with a username signs in with that username.",
+  [SIGN_IN_ERROR_CODES.mergedPermanent]: "A merged account stays merged.",
+  [SIGN_IN_ERROR_CODES.accountNotFound]: "Account not found.",
+  [SIGN_IN_ERROR_CODES.invalidIdentity]:
+      "A sign-in is a username (letters, digits, underscores, starting with a letter) or an " +
+      "email address.",
+});
+
+/** Creates an expected sign-in refusal with a machine-readable code. */
+export const createSignInError = signInErrors.create;
+
+/** Reads the machine-readable code from an expected sign-in refusal. */
+export const getSignInErrorCode = signInErrors.getCode;
+
 /**
  * The most characters of a display name or a workspace title the deployment directory keeps (see
  * AuthenticatedApi.searchUsers(), AdminApi.listUsers() and AdminApi.listWorkspaces()): it lists a
@@ -1005,17 +1079,31 @@ export interface AuthenticatedApi extends RpcTarget {
   searchUsers(query: string, excludeIds: string[]): Promise<UserDirectoryRecord[]>;
 
   /**
-   * Change the user's password, if using password-based authentication.
-   *
-   * See `PublicApi.login()` for an explanation of the hashing algorithm.
+   * Change the user's password, if using password-based authentication. Both hashes are salted
+   * with the password sign-in's username (AccountSignIns.password.username), as `PublicApi.login()`
+   * describes. Clears AccountSignIns.password.temporary.
    */
   changePassword(oldHash: Uint8Array, newHash: Uint8Array): Promise<void>;
 
   /**
-   * Whether this account has a password set. False for accounts created via an OAuth provider, in
-   * which case the change-password UI should be hidden.
+   * Whether this account has a password set. False for accounts created via an OAuth provider or
+   * Cloudflare Access until a password sign-in is added (setPasswordSignIn()).
    */
   hasPasswordLogin(): Promise<boolean>;
+
+  /** How this account is signed in to: its permanent id, password sign-in and linked sign-ins. */
+  getSignIns(): Promise<AccountSignIns>;
+
+  /**
+   * Add a password sign-in to an account that has none, e.g. one created through Cloudflare Access
+   * so its user can still sign in should the deployment switch to passwords. `username` is
+   * normalized (see normalizeUsername) and becomes a sign-in linked to this account; `passwordHash`
+   * is salted with it, as `PublicApi.login()` describes. An account created with a username can
+   * only use that username. Throws a SIGN_IN_ERROR_CODES error: `passwordExists`,
+   * `passwordUsernameFixed`, `identityHasAccount` when the username is an account of its own,
+   * `identityTaken` when it is linked to another account.
+   */
+  setPasswordSignIn(username: string, passwordHash: Uint8Array): Promise<void>;
 
   /**
    * Register one of the user's devices for push: an older native app's one-time central device
@@ -2055,9 +2143,10 @@ export const ADMIN_LIST_DEFAULT_LIMIT = 50;
 export const ADMIN_LIST_MAX_LIMIT = 200;
 
 /**
- * One account of this deployment, as AdminApi.listUsers() lists it. `id` is the username of a
- * password account and the email of a sign-in or Cloudflare Access account, kept whole; `name` is
- * the display name, at most MAX_DIRECTORY_TEXT_LENGTH characters (see UserDirectoryRecord).
+ * One account of this deployment, as AdminApi.listUsers() lists it. `id` is the account id: the
+ * username or email the account was created with, kept whole (see AccountSignIns.accountId); an
+ * account merged into another (AdminApi.mergeAccounts) is no longer listed. `name` is the display
+ * name, at most MAX_DIRECTORY_TEXT_LENGTH characters (see UserDirectoryRecord).
  */
 export type AdminUserRecord = UserDirectoryRecord & {
   /** When the account was created. Absent for one created before the deployment recorded it. */
@@ -2088,6 +2177,39 @@ export type AdminUserPage = {
   users: AdminUserRecord[];
   /** Pass as `cursor` for the next page; absent once there is none. */
   nextCursor?: string;
+};
+
+/**
+ * How an account is signed in to (AuthenticatedApi.getSignIns(), AdminApi.getUserSignIns()).
+ * A sign-in is a username or an email; each resolves to exactly one account.
+ */
+export type AccountSignIns = {
+  /** The permanent account id: the username or email the account was created with. It never
+   * changes, and it is the actorId every app sees (see ActorContext.actorId). */
+  accountId: string;
+  /** The password sign-in: its username (the password hash's salt, see PublicApi.login()) and
+   * whether an admin set the password (AdminApi.setTemporaryPassword), which the user is then
+   * asked to change. Null when the account has no password. */
+  password: { username: string; temporary: boolean } | null;
+  /** Every other sign-in that resolves to this account, sorted: linked emails and usernames, and
+   * the ids of accounts merged into it. */
+  linked: string[];
+  /** The ids of accounts merged into this one (a subset of `linked`), sorted. */
+  merged: string[];
+};
+
+/** What Cloudflare Access sign-in does for this request's email (PublicApi.getAccessSignInState()). */
+export type AccessSignInState = {
+  /** The Access-verified email. */
+  email: string;
+  /** "existing" when authenticateFromCfAccess() opens an account (the email's own or the one it is
+   * linked to); "new" when it would create one. */
+  account: "existing" | "new";
+  /** Whether to offer PublicApi.linkAccessToPasswordAccount() first: the account is "new" and the
+   * deployment has password accounts. */
+  canLinkPasswordAccount: boolean;
+  /** Whether authenticateFromCfAccess() may create a new account (deployment sign-ups open). */
+  signupsEnabled: boolean;
 };
 
 /** One workspace of this deployment, as AdminApi.listWorkspaces() lists it. */
@@ -2222,12 +2344,12 @@ export const ADMIN_USER_METHODS = [
 export type AdminUserMethod = typeof ADMIN_USER_METHODS[number];
 
 /**
- * The AdminApi methods that change a deployment setting, each recorded as an AdminSettingRecord
- * before its change takes effect. inspectWorkspace() is recorded as an AdminAccessRecord,
- * inspectUser() as an AdminUserAccessRecord, and writeWorkspace() as an AdminWriteRecord. The rest
- * change no setting and are not recorded: the reads (getSettings, isBlueprintFeatured,
- * getUpdateStatus, listUsers, listWorkspaces, listAdminAudit, getAdminAuditStats), the gateway
- * tests, and checkForUpdates.
+ * The AdminApi methods that change a deployment setting or an account's sign-ins, each recorded
+ * as an AdminSettingRecord before its change takes effect. inspectWorkspace() is recorded as an
+ * AdminAccessRecord, inspectUser() as an AdminUserAccessRecord, and writeWorkspace() as an
+ * AdminWriteRecord. The rest change no setting and are not recorded: the reads (getSettings,
+ * isBlueprintFeatured, getUpdateStatus, listUsers, getUserSignIns, listWorkspaces, listAdminAudit,
+ * getAdminAuditStats), the gateway tests, and checkForUpdates.
  */
 export const ADMIN_SETTING_METHODS = [
   "setSignupsEnabled", "setUserSearchEnabled", "setSiteName", "setSiteLogo",
@@ -2239,7 +2361,8 @@ export const ADMIN_SETTING_METHODS = [
   "setUpdateChecksEnabled", "setUpdateCheckIntervalMinutes", "setUpdateMinimumAgeHours",
   "setUpdateNoticeSnoozeHours", "setRestrictedWebFetchHosts", "setRestrictedWebFetchApprovals",
   "setAdminWorkspaceAccess", "setAdminAuditRetentionDays", "setGatewayProviderOrder",
-  "setGatewayModelOrder", "setSnapshotSharingEnabled",
+  "setGatewayModelOrder", "setSnapshotSharingEnabled", "linkSignIn", "unlinkSignIn",
+  "setTemporaryPassword", "mergeAccounts",
 ] as const satisfies readonly (keyof AdminApi)[];
 
 /** One of ADMIN_SETTING_METHODS. */
@@ -2982,6 +3105,46 @@ export interface AdminApi {
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                  reason: string): Promise<void>;
+
+  /**
+   * The sign-ins of the account `accountId` (an id as listUsers() lists it). Throws a
+   * SIGN_IN_ERROR_CODES.accountNotFound error for an id that is no account of its own.
+   */
+  getUserSignIns(accountId: string): Promise<AccountSignIns>;
+
+  /**
+   * Make the sign-in `identity` (a username or an email, see normalizeSignIn) open the account
+   * `accountId`, moving it from any account it was linked to. Prepares a deployment for a switch
+   * of sign-in method: link each user's Access email before switching to Cloudflare Access.
+   * Refused with `identityHasAccount` when `identity` is an account of its own (merge it with
+   * mergeAccounts() instead) and `accountNotFound` for an unknown account.
+   */
+  linkSignIn(identity: string, accountId: string): Promise<void>;
+
+  /**
+   * Detach a linked sign-in from its account, after which it signs in as a new account. Removes
+   * the account's password when `identity` is its password username. Refused with
+   * `identityHasAccount` for an account's own id and `mergedPermanent` for a merged account.
+   */
+  unlinkSignIn(identity: string): Promise<void>;
+
+  /**
+   * Set a temporary password for the account `accountId`, which the user is asked to change after
+   * signing in. `username` becomes its password sign-in (an account created with a username keeps
+   * it, refused otherwise with `passwordUsernameFixed`); `passwordHash` is salted with it as
+   * PublicApi.login() describes. Prepares a Cloudflare Access account for a switch to passwords.
+   */
+  setTemporaryPassword(accountId: string, username: string, passwordHash: Uint8Array): Promise<void>;
+
+  /**
+   * Merge the account `duplicateId` into `primaryId`, for a person who signed in both ways before
+   * their sign-ins were linked. The duplicate's sign-ins (its own id included) then open the
+   * primary, its sessions end, and the primary takes its password when it has none. The
+   * duplicate's workspaces, chats and connections stay with it, reachable only by inspectUser();
+   * apps receive its id in ActorContext.formerActorIds. Not reversible. A merge that failed midway
+   * completes when called again.
+   */
+  mergeAccounts(duplicateId: string, primaryId: string): Promise<void>;
 }
 
 /** A workspace as AdminWorkspaceView.describe() presents it. */

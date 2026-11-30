@@ -39,6 +39,9 @@ import { deployServiceInstall, routerVersionTag } from "./deployment-updates.js"
 import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 import { deviceSessionCallback } from "./auth/device-session-callback.js";
 import { serveWorkshopPage } from "./ui-variant.js";
+import { signInTarget } from "./auth/sign-in-links.js";
+import { accessSignInState, addPasswordSignIn, linkAccessEmail } from "./auth/sign-in-flows.js";
+import type { AccessSignInState, AccountSignIns } from "@gadgets/workshop-shared/api";
 
 const logger = createWorkshopLogger("workshop.server");
 
@@ -179,6 +182,12 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   }
   hasPasswordLogin(): Promise<boolean> {
     return retryOnDoReset(() => this.#user.hasPasswordLogin());
+  }
+  getSignIns(): Promise<AccountSignIns> {
+    return retryOnDoReset(() => this.#user.getSignIns());
+  }
+  setPasswordSignIn(username: string, passwordHash: Uint8Array): Promise<void> {
+    return addPasswordSignIn(this.users, this.#userId.name!, username, passwordHash);
   }
   listModels(kind?: ModelKind): Promise<AiChatAuthorInfo[]> {
     return retryOnDoReset(() => this.#user.listModels(kind));
@@ -730,9 +739,13 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   async #appUiContext(): Promise<ActorContext> {
     let actorId = this.#userId.name;
     if (!actorId) throw new Error("The authenticated user has no canonical identity.");
-    let profile = await retryOnDoReset(() => this.#user.whoamiIfExists());
+    let [profile, formerActorIds] = await Promise.all([
+      retryOnDoReset(() => this.#user.whoamiIfExists()),
+      retryOnDoReset(() => this.#user.mergedAccountIds()),
+    ]);
     return {
       actorId,
+      ...(formerActorIds.length ? {formerActorIds} : {}),
       actor: {displayName: profile?.name || actorId},
       isAdmin: this.#isAdmin(),
     };
@@ -896,7 +909,9 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
     }
 
     let email = this.accessSession.payload.email as string;
-    let userId = this.users.idFromName(email);
+    // A linked email opens the account it links to (auth/sign-in-links.ts).
+    let accountId = (await signInTarget(this.users, email)) ?? email;
+    let userId = this.users.idFromName(accountId);
     this.#limitCli(userId);
     let signupsEnabled = (await readAdminConfig(this.env)).signupsEnabled;
     let accountCreated =
@@ -908,13 +923,39 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
         source: "cf_access",
       });
     }
+    return this.#accessSessionFor(userId);
+  }
+
+  // The session of an Access sign-in that has reached its account `userId`.
+  #accessSessionFor(userId: DurableObjectId): AuthenticatedApi {
+    let accessSession = this.accessSession!;
     recordAnalytics(this.ctx, this.env, {
       event_name: "user_authenticated",
       user_id: userId.toString(),
       source: "cf_access",
     });
     return new AuthenticatedApiImpl(this.ctx, this.env, userId, this.abortSession, this.via,
-        { jwt: this.accessSession.jwt, expiresAt: (this.accessSession.payload.exp ?? 0) * 1000 });
+        { jwt: accessSession.jwt, expiresAt: (accessSession.payload.exp ?? 0) * 1000 });
+  }
+
+  async getAccessSignInState(): Promise<AccessSignInState> {
+    if (!this.accessSession) throw createAuthError(AUTH_ERROR_CODES.notAuthenticatedWithAccess);
+    this.#limitCli();
+    let signupsEnabled = (await readAdminConfig(this.env)).signupsEnabled;
+    return accessSignInState(this.users, this.ctx.exports.UserDirectoryDurableObject,
+        this.accessSession.payload.email as string, signupsEnabled);
+  }
+
+  async linkAccessToPasswordAccount(username: string, passwordHash: Uint8Array)
+      : Promise<AuthenticatedApi> {
+    if (!this.accessSession) throw createAuthError(AUTH_ERROR_CODES.notAuthenticatedWithAccess);
+    this.#limitCli();
+    let email = this.accessSession.payload.email as string;
+    let accountId = await linkAccessEmail(this.users, email, username, passwordHash);
+    let userId = this.users.idFromName(accountId);
+    this.#limitCli(userId);
+    await this.users.get(userId).authenticateFromCfAccess(email, false);
+    return this.#accessSessionFor(userId);
   }
 
   async login(username: string, passwordHash: Uint8Array): Promise<string | null> {
@@ -927,8 +968,11 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
 
     username = normalizeUsername(username);
 
-    let id = this.users.idFromName(username);
-    let token = await this.users.get(id).login(passwordHash);
+    // A linked username (an Access account's password sign-in) opens the account it links to.
+    let accountId = await signInTarget(this.users, username);
+    if (accountId === null) return null;
+    let id = this.users.idFromName(accountId);
+    let token = await this.users.get(id).login(username, passwordHash);
     if (!token) return null;
 
     recordAnalytics(this.ctx, this.env, {
@@ -937,7 +981,7 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
       source: "password",
     });
 
-    return `${username}:${token}`;
+    return `${accountId}:${token}`;
   }
 
   async createAccount(username: string, displayName: string, passwordHash: Uint8Array)
@@ -1057,7 +1101,8 @@ export default {
             headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
           });
         }
-        expectedUserDoId = ctx.exports.UserDurableObject.idFromName(payload.email).toString();
+        let accountId = (await signInTarget(ctx.exports.UserDurableObject, payload.email)) ?? payload.email;
+        expectedUserDoId = ctx.exports.UserDurableObject.idFromName(accountId).toString();
       }
       return deviceSessionCallback(req, async (userDoId, state, ticket) => {
         let id: DurableObjectId;

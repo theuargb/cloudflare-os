@@ -384,6 +384,19 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       //
       // null = password disabled (e.g. because some other auth mechanism is used)
       passwordHashHash: <Uint8Array | null>null,
+      // The username the password hash is salted with, when it is not the account id (an email
+      // account's password sign-in, see auth/sign-in-links.ts); null = the account id.
+      passwordUsername: <string | null>null,
+      // Whether an admin set the password (AdminApi.setTemporaryPassword); changePassword clears it.
+      passwordTemporary: false,
+      // On a sign-in identity object (a DO named by a linked username or email, or a retired
+      // account merged into another): the account id this identity signs in to. null on accounts
+      // and unlinked names. See auth/sign-in-links.ts.
+      linkedTo: <string | null>null,
+      // On an account: every identity whose `linkedTo` is this account, sorted.
+      linkedSignIns: <string[]>[],
+      // On an account: ids of the accounts merged into it (a subset of linkedSignIns), sorted.
+      mergedAccounts: <string[]>[],
       // Current profile revision, bumped every time the user updates their
       // public-facing profile. Currently this is only bumped when the user
       // changes their display name.
