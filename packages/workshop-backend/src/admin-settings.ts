@@ -24,6 +24,8 @@ import { isDeploymentAdmin } from './auth/config.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
 import { type DeployServiceInstall, NO_ANSWER, type VersionAnswer, deployServiceInstall, deploymentUpdateStatus, fetchLatestRelease, updateCheckDue } from './deployment-updates.js';
+import * as adminSignIns from './admin-sign-ins.js';
+import type { AccountSignIns } from '@gadgets/workshop-shared/api';
 
 const logger = createWorkshopLogger("workshop.admin.settings");
 
@@ -1678,5 +1680,40 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   setAdminAuditRetentionDays(days: number): Promise<void> {
     return this.admin.setAdminAuditRetentionDays(days, this.#actor("setAdminAuditRetentionDays"));
+  }
+
+  // --- Account sign-ins (admin-sign-ins.ts) ---
+
+  // What the sign-in methods reach, recording each change as an AdminSettingRecord.
+  #signIns(): adminSignIns.AdminSignInDeps {
+    return {
+      users: this.users,
+      directory: this.directories,
+      audit: async (method, changes) => {
+        await this.audits.getByName("").append(
+            { kind: "setting", at: new Date(), ...this.#actor(method), changes },
+            await this.#retentionDays());
+      },
+    };
+  }
+
+  getUserSignIns(accountId: string): Promise<AccountSignIns> {
+    return adminSignIns.getUserSignIns(this.#signIns(), accountId);
+  }
+
+  linkSignIn(identity: string, accountId: string): Promise<void> {
+    return adminSignIns.linkSignIn(this.#signIns(), identity, accountId);
+  }
+
+  unlinkSignIn(identity: string): Promise<void> {
+    return adminSignIns.unlinkSignIn(this.#signIns(), identity);
+  }
+
+  setTemporaryPassword(accountId: string, username: string, passwordHash: Uint8Array): Promise<void> {
+    return adminSignIns.setTemporaryPassword(this.#signIns(), accountId, username, passwordHash);
+  }
+
+  mergeAccounts(duplicateId: string, primaryId: string): Promise<void> {
+    return adminSignIns.mergeAccounts(this.#signIns(), duplicateId, primaryId);
   }
 }
