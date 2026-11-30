@@ -173,10 +173,17 @@ export interface GatekeeperUserSelectionReceiver extends RpcTarget {
  */
 export type ActorContext = {
   /**
-   * Canonical authenticated actor id — the username for password accounts, the email for Access
-   * and sign-in accounts. The same person has the same id in agent sessions and management UIs.
+   * Permanent account id (the username or email the account was created with; see
+   * AccountSignIns.accountId). The same person has the same id in agent sessions and management
+   * UIs, whichever sign-in they used.
    */
   actorId: string;
+  /**
+   * Ids of accounts an admin merged into this one (AdminApi.mergeAccounts): actor ids the same
+   * person had before. Absent when none. A gatekeeper keying records by actorId folds these into
+   * actorId.
+   */
+  formerActorIds?: string[];
   /** Current display data used to identify the actor in audit trails and shared management activity. */
   actor: { displayName: string; avatar?: AvatarImage };
   /** Whether the actor is currently a deployment administrator under `ADMINS`. */
