@@ -1085,7 +1085,7 @@ describe("the account under inspection", () => {
       expect(relisted.lastLogin!.getTime()).toBeGreaterThan(before.listed!.lastLogin!.getTime());
       expect(changes(state)).toBeGreaterThan(0);
       await instance.newWorkspace("ws-control", "Control");
-      await instance.login(PASSWORD_HASH);
+      await instance.login(user.id, PASSWORD_HASH);
       await instance.markCredentialsExpired(1);
       expect(told).toStrictEqual(["gadgets.add", "sessions.add", "connectedAccounts.update"]);
     });

@@ -2,9 +2,7 @@ import { useKumoToastManager } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from './AuthContext'
 import { useState, useEffect, useRef } from 'react'
 import { AiChatAuthorInfo, validateCommitEmail } from '@gadgets/workshop-shared/api'
-import { hashPassword } from './passwordHash'
-import { CF_ACCESS_MODE } from './useAuth'
-import { User, Pencil, Check, X, Lock, Camera, Copy, Eye, EyeSlash } from '@phosphor-icons/react'
+import { User, Pencil, Check, X, Camera, Copy } from '@phosphor-icons/react'
 import { useAvatar, invalidateAvatarCache } from './useAvatar'
 import { compressAvatar, avatarBlobUrl } from './avatarUtils'
 import UsageSettings from './components/billing/UsageSettings'
@@ -12,80 +10,8 @@ import { NotificationSettings } from './features/notifications/NotificationSetti
 import { AppProfileSections } from './features/app-profile/AppProfileSections'
 import { useDocumentTitle } from './useDocumentTitle'
 import { isImeComposing } from './keyboardEvent'
-
-// Shared, on-language control classes (match the rest of the app: Workspaces/Blueprints headers,
-// the gatekeepers toolbar, the command palette). Kept here so the profile page reads as part of the
-// system rather than a stack of default Kumo cards.
-const PRIMARY_BTN =
-  'press inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-kumo-brand px-3.5 text-[13px] font-medium tracking-[-0.25px] text-white transition-colors hover:bg-kumo-brand-hover disabled:cursor-not-allowed disabled:opacity-60'
-const ICON_BTN =
-  'press grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-kumo-inactive transition-colors hover:bg-kumo-tint hover:text-kumo-default'
-const INPUT =
-  'h-10 w-full rounded-lg border border-kumo-line bg-kumo-base px-3 text-[16px] text-kumo-default placeholder:text-kumo-inactive transition-[border-color,box-shadow] focus:border-kumo-ring focus:outline-none focus:ring-[3px] focus:ring-kumo-ring/15 sm:h-9 sm:text-[14px]'
-
-function SectionLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <h2 className="px-1 text-[12px] font-medium uppercase tracking-[0.08em] text-kumo-inactive">
-      {children}
-    </h2>
-  )
-}
-
-function FieldLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="text-[12px] font-medium tracking-[-0.1px] text-kumo-subtle">{children}</p>
-  )
-}
-
-// On-language password field: same input/focus treatment as the rest of the app, with an inline
-// show/hide toggle (replacing Kumo's SensitiveInput, which read as dated against the new look).
-function PasswordField({
-  label,
-  value,
-  onChange,
-  placeholder,
-  description,
-  error,
-  autoComplete,
-}: {
-  label: string
-  value: string
-  onChange: (v: string) => void
-  placeholder?: string
-  description?: string
-  error?: string | null
-  autoComplete?: string
-}) {
-  const [show, setShow] = useState(false)
-  return (
-    <div>
-      <FieldLabel>{label}</FieldLabel>
-      <div className="relative mt-1.5">
-        <input
-          type={show ? 'text' : 'password'}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          autoComplete={autoComplete}
-          className={`${INPUT} pr-10 ${error ? 'border-kumo-danger focus:border-kumo-danger' : ''}`}
-        />
-        <button
-          type="button"
-          onClick={() => setShow((s) => !s)}
-          aria-label={show ? 'Hide password' : 'Show password'}
-          className="absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 cursor-pointer place-items-center rounded-md text-kumo-inactive transition-colors hover:text-kumo-default"
-        >
-          {show ? <EyeSlash size={15} /> : <Eye size={15} />}
-        </button>
-      </div>
-      {error ? (
-        <p className="mt-1 text-[12px] tracking-[-0.1px] text-kumo-danger">{error}</p>
-      ) : description ? (
-        <p className="mt-1 text-[12px] tracking-[-0.1px] text-kumo-subtle">{description}</p>
-      ) : null}
-    </div>
-  )
-}
+import { PRIMARY_BTN, ICON_BTN, INPUT, SectionLabel, FieldLabel } from './settingsControls'
+import { PasswordSignInSection } from './features/account-sign-ins/PasswordSignInSection'
 
 const CommitEmailRow = ({ initialCommitEmail }: { initialCommitEmail?: string }) => {
   const { authenticatedApi } = useAuthenticatedApi()
@@ -217,25 +143,7 @@ export default function SettingsPage() {
     }
   }, [localAvatarPreview])
 
-  // Password change state
-  const [currentPassword, setCurrentPassword] = useState('')
-  const [newPassword, setNewPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
-  const [passwordLoading, setPasswordLoading] = useState(false)
-  const [passwordError, setPasswordError] = useState<string | null>(null)
-  // Whether this account has a password (false for OAuth-created accounts). Null while loading.
-  const [hasPassword, setHasPassword] = useState<boolean | null>(null)
-
   const avatarUrl = useAvatar(authenticatedApi, userInfo?.id)
-
-  // Determine whether to show the change-password section.
-  useEffect(() => {
-    let cancelled = false
-    authenticatedApi.hasPasswordLogin()
-      .then((v: boolean) => { if (!cancelled) setHasPassword(v) })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [authenticatedApi])
 
   // Fetch user info
   useEffect(() => {
@@ -312,37 +220,6 @@ export default function SettingsPage() {
       toasts.add({ title: 'Failed to upload avatar', variant: 'error' })
     } finally {
       setAvatarUploading(false)
-    }
-  }
-
-  const handleChangePassword = async () => {
-    if (!userInfo) return
-    if (!currentPassword || !newPassword || !confirmPassword) return
-    if (newPassword.length < 8) {
-      setPasswordError('Password must be at least 8 characters')
-      return
-    }
-    if (newPassword !== confirmPassword) {
-      setPasswordError('Passwords do not match')
-      return
-    }
-
-    setPasswordLoading(true)
-    setPasswordError(null)
-
-    try {
-      const oldHash = await hashPassword(userInfo.id, currentPassword)
-      const newHash = await hashPassword(userInfo.id, newPassword)
-      await authenticatedApi.changePassword(oldHash, newHash)
-      toasts.add({ title: 'Password changed successfully', variant: 'success' })
-      setCurrentPassword('')
-      setNewPassword('')
-      setConfirmPassword('')
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to change password'
-      setPasswordError(errorMessage)
-    } finally {
-      setPasswordLoading(false)
     }
   }
 
@@ -498,53 +375,7 @@ export default function SettingsPage() {
         {/* Usage & billing — only when the Cloudflare limits flow is enabled server-side */}
         <UsageSettings />
 
-        {/* Security — only for password accounts (hidden under CF Access or gatekeeper sign-in) */}
-        {!CF_ACCESS_MODE && hasPassword === true && (
-          <section className="flex flex-col gap-3">
-            <SectionLabel>Security</SectionLabel>
-            <div className="rounded-xl border border-kumo-line bg-kumo-base p-5">
-              <div className="flex max-w-sm flex-col gap-4">
-                <PasswordField
-                  label="Current password"
-                  value={currentPassword}
-                  onChange={setCurrentPassword}
-                  placeholder="Enter current password"
-                  autoComplete="current-password"
-                />
-
-                <PasswordField
-                  label="New password"
-                  value={newPassword}
-                  onChange={setNewPassword}
-                  placeholder="Enter new password"
-                  description="Must be at least 8 characters"
-                  autoComplete="new-password"
-                />
-
-                <PasswordField
-                  label="Confirm new password"
-                  value={confirmPassword}
-                  onChange={setConfirmPassword}
-                  placeholder="Confirm new password"
-                  autoComplete="new-password"
-                  error={passwordError}
-                />
-
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={handleChangePassword}
-                    disabled={passwordLoading || !currentPassword || !newPassword || !confirmPassword}
-                    className={PRIMARY_BTN}
-                  >
-                    <Lock size={14} weight="bold" />
-                    {passwordLoading ? 'Changing…' : 'Change password'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
+        <PasswordSignInSection />
       </div>
     </div>
   )
