@@ -42,6 +42,7 @@ import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 import { deviceSessionCallback } from "./auth/device-session-callback.js";
 import { signInTarget } from "./auth/sign-in-links.js";
 import { accessSignInState, addPasswordSignIn, linkAccessEmail } from "./auth/sign-in-flows.js";
+import { UI_LOCALE_PREFERENCE } from "@gadgets/workshop-shared/api";
 import type { AccessSignInState, AccountSignIns } from "@gadgets/workshop-shared/api";
 
 const logger = createWorkshopLogger("workshop.server");
@@ -730,15 +731,18 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   async #appUiContext(): Promise<ActorContext> {
     let actorId = this.#userId.name;
     if (!actorId) throw new Error("The authenticated user has no canonical identity.");
-    let [profile, formerActorIds] = await Promise.all([
+    let [profile, preferences, formerActorIds] = await Promise.all([
       retryOnDoReset(() => this.#user.whoamiIfExists()),
+      retryOnDoReset(() => this.#user.getUiPreferences()),
       retryOnDoReset(() => this.#user.mergedAccountIds()),
     ]);
+    let locale = preferences[UI_LOCALE_PREFERENCE];
     return {
       actorId,
       ...(formerActorIds.length ? {formerActorIds} : {}),
       actor: {displayName: profile?.name || actorId},
       isAdmin: this.#isAdmin(),
+      ...(locale ? {locale} : {}),
     };
   }
 
