@@ -8,7 +8,12 @@ import type {
 } from '@gadgets/workshop-shared/gatekeeper'
 import { isHexColor } from '@gadgets/workshop-shared/api'
 import type {
+  GatekeeperAppNavigateOptions,
+  GatekeeperAppPathReceiver,
+} from '@gadgets/workshop-shared/gatekeeper-app'
+import type {
   GatekeeperAppTheme,
+  GatekeeperAppThemeHost,
   GatekeeperAppThemeReceiver,
 } from '@gadgets/workshop-shared/theme'
 import {
@@ -40,6 +45,7 @@ import { classifyRpcError, logRpcFailure } from './rpcErrors'
 import { useAuthenticatedApi } from './AuthContext'
 import {
   normalizeGatekeeperAppPrompt,
+  parseGatekeeperAppPath,
   parseGatekeeperAppWorkspaceTarget,
   type GatekeeperAppWorkspaceTarget,
 } from './gatekeeperAppNavigation'
@@ -52,6 +58,7 @@ import { attachAppTitle, detachAppTitle, followAppTitle, publishAppTitle } from 
 import { useWorkshopStatus } from './features/shell-app/workshopStatus'
 import { useShellApp } from './features/shell-app/useShellApp'
 import { shellUiLocales, switchShellUiLocale } from './features/shell-app/shellLocale'
+import { appPathOf, appRouteLocation, appRouteOfPath, normalizeAppRoute } from './features/app-route/appRoute'
 
 // The content-pane rect, in viewport coordinates, that the app pins its page to while the iframe
 // is full-viewport.
@@ -118,6 +125,15 @@ const WORKSHOP_PAGE_PATHS = {
   gatekeepers: '/gatekeepers',
 } as const satisfies Record<WorkshopPage, string>
 
+// The Workshop's own handle on a host (see GatekeeperAppHostImpl.controls()), never sent to the app.
+type GatekeeperAppHostControls = {
+  updateTheme(theme: GatekeeperAppTheme): void
+  updateWorkshop(status: WorkshopStatus): void
+  pushRoute(route: string): void
+  suspendPresentation(): void
+  dispose(): void
+}
+
 type OverlayState = 'full' | null
 
 // Upper bound on one workspace-title lookup, matching the app's page size.
@@ -173,7 +189,10 @@ function iframeStyleForOverlay(overlay: OverlayState): CSSProperties {
 // The host capability exposed to the sandboxed app (the gatekeeper's iframe UI) over the MessagePort
 // RPC session. The app uses `ui` to reach the gatekeeper's own capability, which Workshop relays and
 // rate-limits. `setPresenting` stays in Workshop and only grows/restores the iframe's layout.
-class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
+//
+// The app can call every public method of an RpcTarget, so anything only the Workshop may call is a
+// `#` method, reached through controls().
+class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost, GatekeeperAppThemeHost {
   readonly #ui: RpcStub<RpcTarget>
   readonly #disposeRateLimiter: () => void
   readonly #present: PresentController
@@ -192,6 +211,8 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
   #theme: GatekeeperAppTheme
   #themeReceiver: RpcStub<GatekeeperAppThemeReceiver> | null = null
   #routeReceiver: RpcStub<GatekeeperAppRouteReceiver> | null = null
+  // The app's receiver for the path view of its route (see subscribePath).
+  #pathReceiver: RpcStub<GatekeeperAppPathReceiver> | null = null
   // The app's current route as far as the host knows (reported by the app or pushed to it).
   #route = ''
   // Routes the app reported that the Workshop URL has not shown yet, oldest first. Replace
@@ -239,6 +260,17 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     this.#appId = appId
     this.#workshop = workshop
     attachAppTitle(appId, this)
+  }
+
+  // Static members are unreachable over RPC, so these stay with the Workshop.
+  static controls(host: GatekeeperAppHostImpl): GatekeeperAppHostControls {
+    return {
+      updateTheme: (theme) => host.#updateTheme(theme),
+      updateWorkshop: (status) => host.#updateWorkshop(status),
+      pushRoute: (route) => host.#pushRoute(route),
+      suspendPresentation: () => host.#suspendPresentation(),
+      dispose: () => host.#dispose(),
+    }
   }
 
   get ui(): RpcStub<RpcTarget> {
@@ -325,7 +357,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
   }
 
   // Push a new theme to a subscribed app; a no-op until (and unless) the app subscribes.
-  updateTheme(theme: GatekeeperAppTheme) {
+  #updateTheme(theme: GatekeeperAppTheme) {
     this.#theme = theme
     const receiver = this.#themeReceiver
     if (!receiver) return
@@ -358,7 +390,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
   }
 
   // Push a changed Workshop status to the subscribed shell app; a no-op until it subscribes.
-  updateWorkshop(status: WorkshopStatus) {
+  #updateWorkshop(status: WorkshopStatus) {
     const receiver = this.#workshopReceiver
     if (!receiver) return
     try {
@@ -415,38 +447,83 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     if (!isAppRoute(route) || (mode !== undefined && mode !== 'push' && mode !== 'replace')) {
       throw new TypeError('Invalid app route.')
     }
+    // Compared and stored as the Workshop URL renders it back, so the URL's echo is recognized.
+    const normalized = normalizeAppRoute(route)
+    if (normalized === this.#route) return
+    this.#route = normalized
+    followAppTitle(this.#appId, this, normalized)
+    this.#unseen = [...this.#unseen.slice(1 - MAX_UNSEEN_ROUTES), normalized]
+    this.#routing.report(normalized, mode ?? 'replace')
+  }
+
+  // The path view of the route channel (gatekeeper-app.ts) for apps that address screens by path.
+  // The current path goes through the receiver like every later one, rather than as this call's
+  // result: capnweb sends a result only when the app pulls it, so a change pushed in between would
+  // arrive first.
+  subscribePath(receiver: RpcStub<GatekeeperAppPathReceiver>): void {
+    this.#pathReceiver?.[Symbol.dispose]?.()
+    // The argument stub is disposed when this call returns, so keep our own dup (released in dispose).
+    this.#pathReceiver = receiver.dup()
+    this.#route = this.#routing.current()
+    this.#unseen = []
+    this.#sendPath(this.#route)
+  }
+
+  // The app is untrusted: the path is validated here and stays under the app's own prefix. An
+  // invalid path rejects without navigating.
+  async navigatePath(path: string, options?: GatekeeperAppNavigateOptions): Promise<void> {
+    const route = appRouteOfPath(parseGatekeeperAppPath(path))
     if (route === this.#route) return
-    this.#route = route
-    followAppTitle(this.#appId, this, route)
-    this.#unseen = [...this.#unseen.slice(1 - MAX_UNSEEN_ROUTES), route]
-    this.#routing.report(route, mode ?? 'replace')
+    this.reportRoute(route, options?.replace === true ? 'replace' : 'push')
+    // The URL's echo of a reported route is swallowed (see pushRoute), so commit the path here.
+    this.#sendPath(this.#route)
+  }
+
+  #sendPath(route: string) {
+    const receiver = this.#pathReceiver
+    if (!receiver) return
+    try {
+      Promise.resolve(receiver.setPath(appPathOf(route))).catch(() => this.#dropPathReceiver(receiver))
+    } catch {
+      this.#dropPathReceiver(receiver)
+    }
+  }
+
+  #dropPathReceiver(receiver: RpcStub<GatekeeperAppPathReceiver>) {
+    if (this.#pathReceiver !== receiver) return
+    receiver[Symbol.dispose]?.()
+    this.#pathReceiver = null
   }
 
   // The app's «До списку» / close: Back past the current screen when the screen before it is this app
   // (at `path` when given); false lets the app navigate itself.
   back(path?: unknown): boolean {
     if (path !== undefined && !isAppRoute(path)) throw new TypeError('Invalid app route.')
-    return this.#routing.back(path)
+    return this.#routing.back(path === undefined ? undefined : normalizeAppRoute(path))
   }
 
   // The Workshop URL shows `route` (every change while the app is on screen, and once more when it
   // comes back on screen). A route the app reported is its own echo: consume the queue up to it.
   // Anything else (sidebar row, launcher pick, Back/Forward, app link) is pushed into the open app.
-  pushRoute(route: string) {
+  // URL-derived routes are already normalized (appRouteFromMatch).
+  #pushRoute(route: string) {
     const index = this.#unseen.indexOf(route)
     if (index >= 0) {
       this.#unseen = this.#unseen.slice(index + 1)
       return
     }
     this.#unseen = []
-    const receiver = this.#routeReceiver
-    if (!receiver || route === this.#route) return
+    if ((!this.#routeReceiver && !this.#pathReceiver) || route === this.#route) return
     this.#route = route
-    try {
-      Promise.resolve(receiver.setRoute(route)).catch(() => this.#dropRouteReceiver(receiver))
-    } catch {
-      this.#dropRouteReceiver(receiver)
+    const receiver = this.#routeReceiver
+    if (receiver) {
+      try {
+        Promise.resolve(receiver.setRoute(route)).catch(() => this.#dropRouteReceiver(receiver))
+      } catch {
+        this.#dropRouteReceiver(receiver)
+      }
     }
+    this.#sendPath(route)
   }
 
   #dropRouteReceiver(receiver: RpcStub<GatekeeperAppRouteReceiver>) {
@@ -460,9 +537,11 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
   // without `preloadRoute` rejects the call, which keeps its route channel intact.
   #preloadRoute(route: string) {
     const receiver = this.#routeReceiver as RpcStub<Required<GatekeeperAppRouteReceiver>> | null
-    if (!receiver || !isAppRoute(route) || route === this.#route) return
+    if (!receiver || !isAppRoute(route)) return
+    const target = normalizeAppRoute(route)
+    if (target === this.#route) return
     try {
-      Promise.resolve(receiver.preloadRoute(route)).catch(() => {})
+      Promise.resolve(receiver.preloadRoute(target)).catch(() => {})
     } catch {
       // The frame is gone; setRoute drops the receiver on the next navigation.
     }
@@ -525,7 +604,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
 
   // Restore the iframe from a full-viewport overlay and settle queued presentation calls: on dispose,
   // and when the app leaves the screen (kept mounted but hidden) so its overlay never covers others.
-  suspendPresentation() {
+  #suspendPresentation() {
     if (this.#frameId !== null) {
       cancelAnimationFrame(this.#frameId)
       this.#frameId = null
@@ -540,7 +619,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
   }
 
   // Cancel the rate limiter's pending resume timer once this host is no longer in use.
-  dispose() {
+  #dispose() {
     this.#disposeRateLimiter()
     this.#cancelUserPicker()
     this.#themeReceiver?.[Symbol.dispose]?.()
@@ -551,9 +630,11 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost {
     this.#tourLocator = null;
     this.#routeReceiver?.[Symbol.dispose]?.()
     this.#routeReceiver = null
+    this.#pathReceiver?.[Symbol.dispose]?.()
+    this.#pathReceiver = null
     detachAppPreload(this.#appId, this)
     detachAppTitle(this.#appId, this)
-    this.suspendPresentation()
+    this.#suspendPresentation()
   }
 }
 
@@ -589,7 +670,7 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
   const { authenticatedApi, logout } = useAuthenticatedApi()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const sessionRef = useRef<{ [Symbol.dispose]?(): void } | null>(null)
-  const hostRef = useRef<GatekeeperAppHostImpl | null>(null)
+  const hostRef = useRef<GatekeeperAppHostControls | null>(null)
   const connectedRef = useRef(false)
   const invalidatedRef = useRef(false)
   // A handshake that arrived before the frame was acquired; the session starts once it is.
@@ -767,7 +848,7 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
           back: (path) => appHistoryBack(handlersRef.current.router, gatekeeperVendorId, path),
           openApp: (appId, at, newTab) => {
             const { navigate, router } = handlersRef.current;
-            const target = { to: '/gatekeepers/$appId', params: { appId }, search: at ? { at } : {} } as const
+            const target = appRouteLocation(appId, at)
             if (newTab) window.open(router.buildLocation(target).href, '_blank', 'noopener')
             else void navigate(target)
           },
@@ -794,7 +875,7 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
           },
         },
       )
-      hostRef.current = host
+      hostRef.current = GatekeeperAppHostImpl.controls(host)
       sessionRef.current = newMessagePortRpcSession(port, host, {
         // Every failure relayed to the frame — `ui`, module stubs it handed out, host methods — is
         // serialized here. A do-reset-class one means the capability behind the frame is gone (its

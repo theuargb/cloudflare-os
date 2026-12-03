@@ -10,6 +10,7 @@ import { getRecents, recordPick } from './recents'
 import { useRecordSearch } from './useRecordSearch'
 import { TypeTabs } from './TypeTabs'
 import { useSpotlightEntries } from './useSpotlightEntries'
+import { appRouteLocation } from '../../features/app-route/appRoute'
 import { useWorkEntries } from './useWorkEntries'
 import { schedulePreload } from '../../features/app-preload/appPreload'
 
@@ -71,7 +72,7 @@ export default function SpotlightPanel({ onDone }: { onDone: () => void }) {
 
   const openRecord = useCallback((appId: string, route: string) => {
     onDone()
-    navigate({ to: '/gatekeepers/$appId', params: { appId }, search: { at: route } })
+    navigate(appRouteLocation(appId, route))
   }, [onDone, navigate])
 
   const onKeyDown = useCallback((event: KeyboardEvent) => {
