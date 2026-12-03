@@ -259,7 +259,7 @@ export class GatekeeperUserPickerTestHooks extends DurableObject<Cloudflare.Env>
     stashedTickets.set(accountName, ticket);
     try {
       const frame = await this.ctx.exports.UserDurableObject.getByName(viewerId)
-        .startAccountAppUi(accountId, { isAdmin: false });
+        .startAccountAppUi(accountId, { actorId: "test-user", actor: { displayName: "test-user" }, isAdmin: false });
       if (!frame) return null;
       frame.ui[Symbol.dispose]();
     } catch (error) {
