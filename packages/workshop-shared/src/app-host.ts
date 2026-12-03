@@ -2,6 +2,7 @@ import type { RpcTarget } from "capnweb";
 import type { RpcStub } from "capnweb";
 import type { GatekeeperAppTheme, GatekeeperAppThemeReceiver } from "./theme.js";
 import type { Tour, TourRect } from "./tour.js";
+import type { GatekeeperAppNavigation } from "./gatekeeper-app.js";
 
 /**
  * What a launcher action does; the host colours, filters and ranks by it. `create` opens a new
@@ -52,10 +53,11 @@ export type AppActionModule = { id: string; title: string; icon?: { url: string 
 
 /**
  * Launcher navigation between the Workshop host and a sandboxed gatekeeper app. The frame has no
- * URL the user sees, so the host keeps the app route in its own URL (`/gatekeepers/<appId>?at=<route>`)
- * and hands Workshop-side changes (launcher, Back/Forward, app links) to the open app over
- * this channel; nothing remounts. A route is the app's hash route without the leading `#`
- * (`section/sub?key=value`).
+ * URL the user sees, so the host keeps the app route in its own URL
+ * (`/gatekeepers/<appId>/<route path>?<route query>`) and hands Workshop-side changes (launcher,
+ * Back/Forward, app links) to the open app over this channel; nothing remounts. A route is the
+ * app's hash route without the leading `#` (`section/sub?key=value`). An app that needs only a
+ * path uses the path channel of GatekeeperAppNavigation instead; both see the same URL.
  */
 export interface GatekeeperAppRouteReceiver extends RpcTarget {
   /** Navigate the open app to a route the app did not report itself. */
@@ -74,14 +76,33 @@ export interface GatekeeperAppRouteReceiver extends RpcTarget {
 export type AppRouteMode = "push" | "replace";
 
 /** Longest route the host accepts from the URL or from an app. */
-export const MAX_APP_ROUTE_LENGTH = 512;
+export const MAX_APP_ROUTE_LENGTH = 4096;
 
-/** A route is app-relative: bounded, no scheme, no leading `#` or `/`. */
+// oxlint-disable-next-line no-control-regex -- control characters are exactly what is rejected.
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+
+// A route path segment: non-empty, not `.`/`..`, and percent-decoding to text without `/` or control
+// characters, so it maps onto exactly one segment of the Workshop URL.
+function isRouteSegment(segment: string): boolean {
+  if (segment === "" || segment === "." || segment === "..") return false;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return false;
+  }
+  return !decoded.includes("/") && !CONTROL_CHARACTER.test(decoded);
+}
+
+/**
+ * A route is app-relative: bounded, no scheme, no `#`, no leading `/`, and its path part (before
+ * `?`) is empty or well-formed segments separated by `/`.
+ */
 export function isAppRoute(route: unknown): route is string {
-  return typeof route === "string"
-    && route.length <= MAX_APP_ROUTE_LENGTH
-    && !/^[#/]/.test(route)
-    && !/^[a-z][a-z0-9+.-]*:/i.test(route);
+  if (typeof route !== "string" || route.length > MAX_APP_ROUTE_LENGTH || route.includes("#")
+      || route.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(route)) return false;
+  let path = route.split("?", 1)[0]!;
+  return path === "" || path.split("/").every(isRouteSegment);
 }
 
 /** A gatekeeper app id: the lowercased suffix of its GATEKEEPER_<NAME> binding. */
@@ -111,7 +132,7 @@ export function isAppFrameUrl(url: unknown, vendorId: string): url is string {
  * as the frame sees it (the frame holds an `RpcStub<GatekeeperAppHost>`). The host methods that
  * only some apps use (workspace navigation, prompts, presentation) are not part of this contract.
  */
-export interface GatekeeperAppHost extends RpcTarget {
+export interface GatekeeperAppHost extends RpcTarget, GatekeeperAppNavigation {
   /** Learn the current theme and register a receiver for later changes. */
   subscribeTheme(receiver: RpcStub<GatekeeperAppThemeReceiver>): GatekeeperAppTheme;
   /** Register for Workshop-side navigation; returns the route to open (from the Workshop URL). */

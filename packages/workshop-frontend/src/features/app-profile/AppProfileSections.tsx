@@ -4,6 +4,7 @@ import { Copy } from '@phosphor-icons/react'
 import type { AppProfileCard, AppProfileRow } from '@gadgets/workshop-shared/app-host'
 import { useGatekeeperApps } from '../../useGatekeeperApps'
 import { useAppProfiles } from './useAppProfiles'
+import { appRouteLocation } from '../app-route/appRoute'
 
 const ICON_BTN =
   'press grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg text-kumo-inactive transition-colors hover:bg-kumo-tint hover:text-kumo-default'
@@ -42,7 +43,7 @@ function ProfileCard({ appId, card }: { appId: string, card: AppProfileCard }) {
         {link && (
           <button
             type="button"
-            onClick={() => void navigate({ to: '/gatekeepers/$appId', params: { appId }, search: { at: link.route } })}
+            onClick={() => void navigate(appRouteLocation(appId, link.route))}
             className="shrink-0 cursor-pointer text-[13px] font-medium text-kumo-brand hover:underline"
           >
             {link.title}

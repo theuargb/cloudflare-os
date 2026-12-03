@@ -4,6 +4,7 @@ import { useGatekeeperApps } from '../../useGatekeeperApps'
 import { useAppNavigation } from '../AppNavigation/useAppNavigation'
 import { GatekeeperAppIcon } from '../GatekeeperAppIcon'
 import { preloadAppRoute } from '../../features/app-preload/appPreload'
+import { appRouteLocation } from '../../features/app-route/appRoute'
 import { useAppWork } from '../../features/app-work/useAppWork'
 import type { SpotlightEntry } from './ranking'
 
@@ -31,7 +32,7 @@ export function useWorkEntries(): SpotlightEntry[] {
           section: [item.group ?? app.title, item.subtitle].filter(Boolean).join(' · '),
           title: item.title,
           count: item.count,
-          run: () => navigate({ to: '/gatekeepers/$appId', params: { appId }, search: { at: item.route } }),
+          run: () => navigate(appRouteLocation(appId, item.route)),
           preload: () => preloadAppRoute(appId, item.route),
         }
       })

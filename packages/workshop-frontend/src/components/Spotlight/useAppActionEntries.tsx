@@ -4,6 +4,7 @@ import { useGatekeeperApps } from '../../useGatekeeperApps'
 import { useAppNavigation } from '../AppNavigation/useAppNavigation'
 import { GatekeeperAppIcon } from '../GatekeeperAppIcon'
 import { preloadAppRoute } from '../../features/app-preload/appPreload'
+import { appRouteLocation } from '../../features/app-route/appRoute'
 import type { SpotlightEntry } from './ranking'
 
 /**
@@ -40,7 +41,7 @@ export function useAppActionEntries(): SpotlightEntry[] {
           title: action.title,
           keywords: action.keywords,
           featured: action.featured,
-          run: () => navigate({ to: '/gatekeepers/$appId', params: { appId }, search: { at: action.route } }),
+          run: () => navigate(appRouteLocation(appId, action.route)),
           preload: () => preloadAppRoute(appId, action.route),
         })
       }
