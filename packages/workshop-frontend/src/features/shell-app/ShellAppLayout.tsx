@@ -9,6 +9,7 @@ import ReconnectingChip from '../../components/ReconnectingChip'
 import { useConnectionLost } from '../../RpcContext'
 import { useSiteName } from '../../ServerConfigContext'
 import TourHost from '../tour/TourHost'
+import { appRouteLocation } from '../app-route/appRoute'
 
 /** How a route shows beside the shell app: the app itself, a chat side panel, or a full page over it. */
 type RouteKind = 'home' | 'app' | 'panel' | 'page'
@@ -27,7 +28,7 @@ function panelTitle(pathname: string): string | null {
 
 function routeKind(pathname: string): RouteKind {
   if (pathname === '/') return 'home'
-  if (/^\/gatekeepers\/[^/]+$/.test(pathname)) return 'app'
+  if (/^\/gatekeepers\/[^/]+(\/|$)/.test(pathname)) return 'app'
   return panelTitle(pathname) ? 'panel' : 'page'
 }
 
@@ -49,7 +50,7 @@ function ShellFrame({ appId }: { appId: string }) {
   const kind = routeKind(pathname)
   const navigate = useNavigate()
   const returnRoute = useShellReturnRoute()
-  const close = () => void navigate({ to: '/gatekeepers/$appId', params: { appId }, search: { at: returnRoute || undefined } })
+  const close = () => void navigate(appRouteLocation(appId, returnRoute))
   return (
     <div className="relative h-full min-h-0 w-full overflow-hidden bg-kumo-base">
       <KeptGatekeeperApp />
@@ -68,7 +69,7 @@ function HomeRedirect({ appId }: { appId: string }) {
   const prompt = useMatch({ from: '/', shouldThrow: false })?.search.prompt
   return prompt
     ? <Navigate to="/chat" search={{ prompt }} replace />
-    : <Navigate to="/gatekeepers/$appId" params={{ appId }} replace />
+    : <Navigate {...appRouteLocation(appId, '')} replace />
 }
 
 function ShellPanel({ title, onClose, children }: { title: string, onClose: () => void, children: ReactNode }) {

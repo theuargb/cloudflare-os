@@ -3,8 +3,9 @@ import { useNavigate, useRouter } from '@tanstack/react-router'
 import type { AppRouteMode } from '@gadgets/workshop-shared/app-host'
 import GatekeeperAppPage from './GatekeeperAppPage'
 import { trackAppHistory } from './features/app-history/appHistory'
+import { appRouteLocation } from './features/app-route/appRoute'
 
-/** The app the `/gatekeepers/$appId` route shows: its id and the app route from the URL (`at`). */
+/** The app the `/gatekeepers/$appId/$` route shows: its id and the app route from the URL. */
 type ShownApp = { appId: string, route: string }
 
 type KeptAppState = {
@@ -106,12 +107,7 @@ function useMirrorRoute(appId: string | undefined, onScreen: boolean, record?: (
   return useCallback((next: string, mode: AppRouteMode) => {
     record?.(next)
     if (!onScreenRef.current || !appId) return
-    void navigate({
-      to: '/gatekeepers/$appId',
-      params: { appId },
-      search: { at: next || undefined },
-      replace: mode !== 'push',
-    })
+    void navigate({ ...appRouteLocation(appId, next), replace: mode !== 'push' })
   }, [navigate, appId, record])
 }
 

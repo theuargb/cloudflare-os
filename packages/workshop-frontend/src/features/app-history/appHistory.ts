@@ -1,11 +1,12 @@
 import type { AnyRouter, HistoryLocation } from '@tanstack/react-router'
+import { appRouteFromMatch } from '../app-route/appRoute'
 
 type RouterLocation = HistoryLocation
 
 /** What a Workshop history entry shows: an app screen, or `null` for any other Workshop page. */
 type AppEntry = { appId: string, route: string } | null
 
-const APP_PATH = /^\/gatekeepers\/([^/]+)\/?$/
+const APP_PATH = /^\/gatekeepers\/([^/]+)(?:\/(.*))?$/
 
 // The entry of each history index seen since the page loaded (earlier indices stay unknown).
 const entries = new Map<number, AppEntry>()
@@ -18,9 +19,16 @@ function indexOf(location: RouterLocation): number | null {
 function entryOf(router: AnyRouter, location: RouterLocation): AppEntry {
   const match = APP_PATH.exec(location.pathname)
   if (!match) return null
-  const search: unknown = router.options.parseSearch(location.search)
-  const at = search && typeof search === 'object' && 'at' in search ? search.at : undefined
-  return { appId: decodeURIComponent(match[1]!), route: typeof at === 'string' ? at : '' }
+  const splat = (match[2] ?? '').split('/').filter(Boolean).map(safeDecode).join('/')
+  return { appId: safeDecode(match[1]!), route: appRouteFromMatch(splat, router.options.parseSearch(location.search)) }
+}
+
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
 }
 
 const pathOf = (route: string): string => route.split('?')[0]!

@@ -67,4 +67,6 @@ export const dropAppTours = (appId: string): void => {
 
 export const useTourState = (): TourState => useSyncExternalStore(subscribe, () => state)
 
-export const routeMatches = (route: TourRoute, pathname: string): boolean => pathname === `/gatekeepers/${route.appId}`
+/** Any screen of the app: its own route continues the path below the app id. */
+export const routeMatches = (route: TourRoute, pathname: string): boolean =>
+  pathname === `/gatekeepers/${route.appId}` || pathname.startsWith(`/gatekeepers/${route.appId}/`)
