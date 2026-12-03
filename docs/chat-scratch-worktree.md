@@ -144,6 +144,15 @@ reports its usage, so clients can warn (see `OverseerImpl.sampleStorageBytes()` 
 `WorkspaceMetadata.storageBytes`). The file quota does not apply to smaller blobs, so ordinary
 work goes on until the Durable Object itself is full.
 
+The agent's `executeCode` env also holds `env.CHAT_FILES`: `list()` returns
+`{id, name, mime, size, handle}` for every attachment committed to the chat, and `get(id)` returns
+the bytes of one up to 16 MiB (`MAX_WHOLE_ATTACHMENT_READ_BYTES`). A module reads any attachment,
+whatever its size, by passing its `handle` to the `ChatAttachmentContent` service entrypoint
+(`open({handle})`), which streams the attachment's blob. The handle names the Overseer, chat and
+file, and the Overseer re-checks that the attachment is still committed to that chat, so a handle
+for a deleted attachment opens nothing. Replay notes on attachments the model does not see inline
+point the agent at that entry.
+
 Filename allocation reserves existing base and pending root names, including directories.
 Prior names are read from chat-scoped message metadata, never from a workspace-wide payload
 scan. After the one-time legacy migration, messages without uploads do no attachment-namespace work.
