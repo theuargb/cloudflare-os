@@ -4,6 +4,9 @@ import type { WorkspaceListing } from "./workspace-listing.js";
 import { ADMIN_ACCESS_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, type AdminUserView } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
 import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, ActorContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType } from "@gadgets/workshop-shared/gatekeeper";
+import type { GatekeeperAppInfo } from '@gadgets/workshop-shared/api';
+import * as appHost from "./app-host-fanout.js";
+import { compareGatekeeperOrder } from "@gadgets/workshop-shared/gatekeeper";
 import { shouldAutoProvisionAccount, ambientGatekeeperMode } from "./provisioning-policy.js";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
@@ -25,6 +28,7 @@ import type { AdminSettings } from "./admin-settings.js";
 import { deleteBlueprintContent } from "./blueprint-archive.js";
 import { isReservedBlueprintKey, readBlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
 import { filterEnabledResources, isResourceDisabled, readAdminConfig } from "./admin-config.js";
+import type { AdminConfig } from "./storage-schema/admin-settings-storage.js";
 import { buildGatekeeperVendorMap } from "./auth/auth-vendors.js";
 import { CONNECT_FLOW_LIFETIME_MS, handoffTargetOrigin, hashPresentedSecret, hashSecret, newSecretToken, PENDING_HANDOFF_LIFETIME_MS } from "./connect-handoff.js";
 import {
@@ -38,6 +42,7 @@ import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryActivity } from "./us
 import type { AdminViewTerms } from "./admin-access.js";
 import { openAdminUserView } from "./admin-user-view.js";
 import { UserSubscriptions } from "./user-subscriptions.js";
+import { withUiPreference } from "./ui-preferences.js";
 
 const logger = createWorkshopLogger("workshop.user");
 
@@ -1695,6 +1700,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     this.storage.onboardingCompleted.put(true);
   }
 
+  async getUiPreferences(): Promise<Record<string, string>> {
+    return this.storage.uiPreferences.get();
+  }
+
+  async setUiPreference(key: string, value: string | null): Promise<void> {
+    this.storage.uiPreferences.put(withUiPreference(this.storage.uiPreferences.get(), key, value));
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Cloudflare account connection (optional top-up flow).
   // ---------------------------------------------------------------------------------------------
@@ -2616,18 +2629,19 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   // calls (e.g. the nav listing apps while a gadget opens) could both see "not provisioned" and
   // create duplicate accounts. Cleared on completion so a later call re-checks (e.g. for a gatekeeper
   // bound after this DO started).
-  #ensureAccountsPromise?: Promise<void>;
+  #ensureAccountsPromise?: Promise<Map<string, VendorDescription>>;
 
   // Ensure an auto-provisioned connected account exists for every bound vendor that requests it
   // (VendorDescription.autoProvisionsAccount) and is permitted by the provisioning policy. Idempotent
   // and best-effort: a single failing vendor never blocks the others. Creates at most one account per
   // vendor. Deduped via #ensureAccountsPromise (above); callers reach it through listProvidedAccounts.
-  #ensureAutoProvisionedAccounts(): Promise<void> {
+  #ensureAutoProvisionedAccounts(): Promise<Map<string, VendorDescription>> {
     return (this.#ensureAccountsPromise ??=
       this.#provisionMissingAccounts().finally(() => { this.#ensureAccountsPromise = undefined; }));
   }
 
-  async #provisionMissingAccounts(): Promise<void> {
+  // Resolves to the fresh description of every ambient vendor (the app nav sorts by its group/order).
+  async #provisionMissingAccounts(): Promise<Map<string, VendorDescription>> {
     // Which vendors already have an auto-provisioned account?
     let provisioned = new Set<string>();
     for (let rec of this.#connectedAccountRecords()) {
@@ -2635,7 +2649,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     }
 
     let config = await readAdminConfig(this.env);
-    for (let {vendorId, vendor} of await this.#ambientVendors()) {
+    let ambientVendors = await this.#ambientVendors();
+    for (let {vendorId, vendor} of ambientVendors) {
       if (provisioned.has(vendorId)) continue;
       // Only "enabled" (forced) vendors are auto-provisioned for everyone. "optional" vendors are
       // added on demand by the user (provisionAmbientAccount); "disabled" ones never.
@@ -2649,6 +2664,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
       }
     }
+    return new Map(ambientVendors.map(({vendorId, description}) => [vendorId, description]));
   }
 
   /**
@@ -2663,49 +2679,86 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async listProvidedAccounts(refreshApps = false, vendorId?: string): Promise<ProvidedAccountInfo[]> {
     await this.#ensureAutoProvisionedAccounts();
+    let config = refreshApps
+        ? await this.#refreshAppDescriptions(vendorId)
+        : await readAdminConfig(this.env);
+    return this.#providedAccounts(config, refreshApps);
+  }
+
+  // Refreshes management-app metadata of the auto-provisioned accounts (all, or `vendorId`'s) and
+  // returns the admin config current after it: discovery yields to admin changes.
+  async #refreshAppDescriptions(vendorId?: string): Promise<AdminConfig> {
     let config = await readAdminConfig(this.env);
-    if (refreshApps) {
-      await Promise.all(Array.from(this.#connectedAccountRecords(), async rec => {
-        if (!rec.autoProvisioned || (vendorId !== undefined && rec.vendorId !== vendorId) ||
-            config.disabledGatekeepers.includes(rec.vendorId) ||
-            ambientGatekeeperMode(config, rec.vendorId) === "disabled") return;
-        let refresh = this.#appDiscovery.get(rec.id);
-        if (!refresh) {
-          refresh = (async () => {
-            try {
-              let description = await rec.account.describe();
-              if (JSON.stringify(description.providesUi) === JSON.stringify(rec.description.providesUi)) return;
-              let current = this.storage.connectedAccounts.get(rec.id);
-              // A disconnect may run while describe yields. Preserve other current metadata.
-              if (current) {
-                this.storage.connectedAccounts.put({ ...current,
-                  description: { ...current.description, providesUi: description.providesUi } });
-              }
-            } catch {
-              // Provider error messages may contain response bodies or credentials.
-              logger.warn("failed to refresh an account description for app discovery", {
-                event: "account.describe.refresh.failed", vendorId: rec.vendorId, accountId: rec.id,
-              });
+    await Promise.all(Array.from(this.#connectedAccountRecords(), async rec => {
+      if (!rec.autoProvisioned || (vendorId !== undefined && rec.vendorId !== vendorId) ||
+          config.disabledGatekeepers.includes(rec.vendorId) ||
+          ambientGatekeeperMode(config, rec.vendorId) === "disabled") return;
+      let refresh = this.#appDiscovery.get(rec.id);
+      if (!refresh) {
+        refresh = (async () => {
+          try {
+            let description = await rec.account.describe();
+            if (JSON.stringify(description.providesUi) === JSON.stringify(rec.description.providesUi)) return;
+            let current = this.storage.connectedAccounts.get(rec.id);
+            // A disconnect may run while describe yields. Preserve other current metadata.
+            if (current) {
+              this.storage.connectedAccounts.put({ ...current,
+                description: { ...current.description, providesUi: description.providesUi } });
             }
-          })().finally(() => { this.#appDiscovery.delete(rec.id); });
-          this.#appDiscovery.set(rec.id, refresh);
-        }
-        await refresh;
-      }));
-      // Discovery yields to admin changes; use current availability for the returned list.
-      config = await readAdminConfig(this.env);
-    }
+          } catch {
+            // Provider error messages may contain response bodies or credentials.
+            logger.warn("failed to refresh an account description for app discovery", {
+              event: "account.describe.refresh.failed", vendorId: rec.vendorId, accountId: rec.id,
+            });
+          }
+        })().finally(() => { this.#appDiscovery.delete(rec.id); });
+        this.#appDiscovery.set(rec.id, refresh);
+      }
+      await refresh;
+    }));
+    return await readAdminConfig(this.env);
+  }
+
+  // `apps` filters out apps an admin disabled; the cached singleton reconciliation list keeps them.
+  #providedAccounts(config: AdminConfig, apps: boolean): ProvidedAccountInfo[] {
     let result: ProvidedAccountInfo[] = [];
     for (let rec of this.#connectedAccountRecords()) {
       if (!rec.description.singleton && !rec.description.providesUi) continue;
-      // App availability must not remove accounts from the cached singleton reconciliation list.
-      if (refreshApps && config.disabledGatekeepers.includes(rec.vendorId)) continue;
+      // The vendor's binding was removed from this deployment (e.g. Context/Scheduler dropped from
+      // the config): the stored account is dormant, there is nothing left to open or call.
+      if (!this.vendors.has(rec.vendorId)) continue;
+      if (apps && config.disabledGatekeepers.includes(rec.vendorId)) continue;
       // A "disabled" ambient gatekeeper's account stays dormant: don't surface its singleton capsule
       // or management UI. (Its data is preserved, so re-enabling restores it.)
       if (rec.autoProvisioned && ambientGatekeeperMode(config, rec.vendorId) === "disabled") continue;
       result.push({ accountId: rec.id, vendorId: rec.vendorId, description: rec.description });
     }
     return result;
+  }
+
+  /**
+   * Management apps (providesUi accounts) in default nav order. Group and order come from the
+   * vendor's fresh describe(), not the stored account description, so an upgraded gatekeeper's
+   * order applies to existing users. A UI account whose vendor is not ambient gets neither and
+   * lists last at the top level.
+   */
+  async listGatekeeperApps(): Promise<GatekeeperAppInfo[]> {
+    let vendors = await this.#ensureAutoProvisionedAccounts();
+    let config = await this.#refreshAppDescriptions();
+    return this.#providedAccounts(config, true)
+        .filter(account => account.description.providesUi)
+        .map(account => {
+          let vendor = vendors.get(account.vendorId);
+          return {
+            id: account.vendorId,
+            title: account.description.providesUi!.title,
+            icon: account.description.providesUi!.icon,
+            group: vendor?.group,
+            order: vendor?.order,
+            ...(account.description.providesUi!.shell ? { shell: true as const } : {}),
+          };
+        })
+        .toSorted(compareGatekeeperOrder);
   }
 
   /**
@@ -2808,6 +2861,35 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (!app || app.vendorId !== record.vendorId) throw new Error("No such app.");
     return this.ctx.exports.UserDurableObject.getByName(record.selectedUserId)
         .selectableGatekeeperUsers(record.vendorId);
+  }
+
+  // The provided accounts as the app-host fan-out (./app-host-fanout.ts) sees them.
+  async #appHostAccounts(): Promise<appHost.AppHostAccount[]> {
+    return (await this.listProvidedAccounts()).map(({vendorId, accountId, description}) => ({
+      appId: vendorId,
+      description,
+      stub: this.storage.connectedAccounts.get(accountId)!.account as unknown as appHost.AppHostStub,
+    }));
+  }
+
+  /** Navigation (launcher actions) of every management app (AuthenticatedApi.listAppNavigation). */
+  async listAppNavigation(context: ActorContext) {
+    return appHost.listAppNavigation(await this.#appHostAccounts(), context);
+  }
+
+  /** Record search of one management app (AuthenticatedApi.searchApp). */
+  async searchApp(context: ActorContext, appId: string, query: string) {
+    return appHost.searchApp(await this.#appHostAccounts(), context, appId, query);
+  }
+
+  /** Work queues of the management apps (AuthenticatedApi.getWork). */
+  async getWork(context: ActorContext) {
+    return appHost.getWork(await this.#appHostAccounts(), context);
+  }
+
+  /** Profile cards of the management apps (AuthenticatedApi.getAppProfiles). */
+  async getAppProfiles(context: ActorContext) {
+    return appHost.getAppProfiles(await this.#appHostAccounts(), context);
   }
 
   /**
@@ -3026,7 +3108,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   async startCreationConfigurator(
       accountId: number, resourceTypeId: string, purpose?: "create" | "save")
-      : Promise<GatekeeperUiFrame> {
+      : Promise<ResourceConfiguratorFrame> {
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
     return (record.account as unknown as CreationConfiguratorStub)
