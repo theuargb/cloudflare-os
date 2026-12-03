@@ -97,6 +97,9 @@ export { KernelObserverVerifier } from "./observer-ledger";
 // Re-export the built-in admin connection's facet.
 export { AdminGatekeeper, AdminReportHookController } from "./admin-gatekeeper";
 
+// Re-export the service-binding entrypoint that streams chat attachments to modules.
+export { ChatAttachmentContent } from "./chat-attachment-content";
+
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
 type Env = Cloudflare.Env & {
   // Set these if using Cloudflare Access for authentication, otherwise username/password is used.
