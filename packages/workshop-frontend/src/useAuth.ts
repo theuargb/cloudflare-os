@@ -8,6 +8,7 @@ import { browserPushSupport, disableBrowserPush } from './features/notifications
 import { forgetModelSelection } from './modelSelection'
 import { forgetNextUiDrafts } from './features/ui-variant/forgetNextUiDrafts'
 import { disconnectNativeNotificationEnrollment } from './features/notifications/nativeNotificationEnrollment'
+import { clearBootSnapshot } from './features/boot-snapshot/bootSnapshot'
 
 const CF_ACCESS_MODE = import.meta.env.VITE_CF_ACCESS_MODE === 'true'
 
@@ -155,6 +156,7 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
       }
     })
     localStorage.removeItem('authToken')
+    clearBootSnapshot()
     forgetModelSelection()
     // The new design's drafts go with the sign-in the two UIs share.
     forgetNextUiDrafts()
