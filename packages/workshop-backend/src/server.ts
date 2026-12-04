@@ -88,6 +88,9 @@ export { OverseerDurableObject, GatekeeperLoopback, GatekeeperHookLoopback,
 // Re-export the loopback that applies the workspace's fetch policy.
 export { FetchLoopback };
 
+// Re-export the service-binding entrypoint that streams chat attachments to modules.
+export { ChatAttachmentContent } from "./chat-attachment-content";
+
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
 type Env = Cloudflare.Env & {
   // Set these if using Cloudflare Access for authentication, otherwise username/password is used.
