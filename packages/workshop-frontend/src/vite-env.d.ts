@@ -12,6 +12,9 @@ interface ImportMetaEnv {
   // The build's id, which VERSION_PATH answers as `assets` (scripts/assets-build-id.ts);
   // undefined outside a build.
   readonly ASSETS_BUILD_ID?: string;
+
+  // Comma-separated UI languages the build serves, the first is the default; unset = English only.
+  readonly VITE_UI_LOCALES?: string;
 }
 
 interface ImportMeta {
