@@ -121,7 +121,7 @@ export const bindingNameProblem = (name: string, taken: readonly string[]): stri
  * suggests for its kind (`describe().suggestedBindingName`), so that code written for one reads
  * the same in every gadget.
  */
-export const MODEL_BINDING_NAMES: Record<ModelKind, string> = { language: 'LLM', decision: 'DECISION_MODEL' }
+export const MODEL_BINDING_NAMES: Record<Exclude<ModelKind, 'extraction'>, string> = { language: 'LLM', decision: 'DECISION_MODEL' }
 
 /** `name`, or the first of `NAME_2`, `NAME_3`… the gadget has nothing by (`taken`). */
 export const freeBindingName = (name: string, taken: readonly string[]) => {
