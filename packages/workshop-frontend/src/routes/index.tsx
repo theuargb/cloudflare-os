@@ -24,6 +24,7 @@ import {
 import { useDocumentTitle } from "../useDocumentTitle";
 import { homePromptFromSearch } from "../homePrompt";
 import { composerDraftStorageKey } from "../features/chat/composer/draft/composerDraft";
+import { useVoiceCall } from "../features/voice/useVoiceCall";
 
 type HomeSearch = {
   prompt?: string;
@@ -138,6 +139,7 @@ export function HomePageContent({ prompt }: HomeSearch) {
         provisionalOverseerRef.current = null;
         // Open the conversation we just started.
         navigate({ to: "/workspace/$id", params: { id }, search: { chat } });
+        return chat;
       } catch (err) {
         const transient = logRpcFailure("Failed to create gadget:", err,
             { reportSite: "workspace.create" });
@@ -158,6 +160,24 @@ export function HomePageContent({ prompt }: HomeSearch) {
     },
     [ensureProvisionalGadget, navigate, toasts],
   );
+
+  // The composer only waits for the send; the voice call below also needs the new chat's id.
+  const handleComposerSend = useCallback(
+    async (...args: Parameters<typeof handleSend>) => {
+      await handleSend(...args);
+    },
+    [handleSend],
+  );
+
+  // A voice-mode call started here creates the workspace with its first utterance and follows
+  // it into the new chat.
+  const voiceCall = useVoiceCall({
+    chatId: null,
+    isAgentActive: false,
+    hasQueuedSteers: false,
+    send: (text) => handleSend(text, selectedModel, { spoken: true })
+        .catch((err: unknown) => { throw new Error(rpcFailureDescription(err), { cause: err }); }),
+  });
 
   const getOverseer = useCallback((): RpcStub<Overseer> => {
     ensureProvisionalGadget();
@@ -206,7 +226,7 @@ export function HomePageContent({ prompt }: HomeSearch) {
         <ChatComposer
           createCapsuleGatekeeper={createCapsuleGatekeeper}
           getOverseer={getOverseer}
-          onSend={handleSend}
+          onSend={handleComposerSend}
           isAgentActive={false}
           models={models}
           selectedModel={selectedModel === null ? null : { id: selectedModel }}
@@ -220,6 +240,9 @@ export function HomePageContent({ prompt }: HomeSearch) {
           seedNonce={seed?.nonce}
           draftStorageKey={currentUser
             ? composerDraftStorageKey(currentUser.id, "home")
+            : undefined}
+          voice={voiceCall.controller
+            ? { controller: voiceCall.controller, snapshot: voiceCall.snapshot, chatId: null }
             : undefined}
         />
 

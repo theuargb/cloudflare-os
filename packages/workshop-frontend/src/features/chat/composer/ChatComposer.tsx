@@ -11,7 +11,7 @@ import {
   type SetStateAction,
 } from "react";
 import { DropdownMenu, useKumoToastManager } from "@cloudflare/kumo";
-import { Brain, DotsThree, File as FileIcon } from "@phosphor-icons/react";
+import { Brain, DotsThree, File as FileIcon, HeadsetIcon } from "@phosphor-icons/react";
 import { RpcStub } from "capnweb";
 import type {
   AiChatAuthorInfo,
@@ -53,6 +53,8 @@ import { ComposerDictationButton } from "./ComposerDictationButton";
 import { ComposerDictationStrip } from "./ComposerDictationStrip";
 import { ComposerModelSelector, type SelectedModel } from "./ComposerModelSelector";
 import { useComposerDraft } from "./draft/useComposerDraft";
+import { VoiceCallBar } from "../../voice/VoiceCallBar";
+import type { VoiceCallController, VoiceCallSnapshot } from "../../voice/voice-call";
 import { buildComposerSubmission } from "./composerSubmission";
 import {
   applyComposerTextEdit,
@@ -109,6 +111,7 @@ export const ChatComposer = ({
   blockedReason,
   chatKey,
   onStop,
+  voice,
   queuedSteers,
   showThinkingTraces = true,
   onToggleThinkingTraces,
@@ -174,6 +177,9 @@ export const ChatComposer = ({
   chatKey?: number | null;
   /** Stops the agent; rejects, once the failure is reported, if it could not. */
   onStop?: () => Promise<void>;
+  /** The tab's voice-mode call, and the chat this composer posts to (null: a new chat). Offers the
+   * Headset button, and replaces the editor while the call talks in this chat. */
+  voice?: { controller: VoiceCallController; snapshot: VoiceCallSnapshot; chatId: number | null };
   /** Texts of the steers queued for the agent, which Stop moves into the draft. */
   queuedSteers?: readonly string[];
   showThinkingTraces?: boolean;
@@ -184,6 +190,7 @@ export const ChatComposer = ({
    * pre-approval catalog and proactively offer to pre-approve its actions. */
 }) => {
   const toasts = useKumoToastManager();
+  const inCall = !!voice && voice.snapshot.phase !== "idle" && voice.snapshot.chatId === voice.chatId;
   const {
     attachments: pendingAttachments,
     addFiles,
@@ -833,6 +840,15 @@ export const ChatComposer = ({
           disabled={isSending}
           onRemove={removeAttachment}
         />
+        {inCall ? (
+          <VoiceCallBar
+            controller={voice.controller}
+            snapshot={voice.snapshot}
+            isAgentActive={isAgentActive}
+            onStop={onStop}
+          />
+        ) : (
+          <>
         {offeredFocus && (
           <div className="flex px-3 pt-2.5">
             <FocusChip
@@ -1054,6 +1070,8 @@ export const ChatComposer = ({
             }}
           />
         )}
+          </>
+        )}
 
         {/* Footer row: add, voice typing, and options left; model and send right */}
         <div className="flex items-center justify-between gap-1.5 px-3 pb-1.5">
@@ -1061,7 +1079,7 @@ export const ChatComposer = ({
             <ComposerAddMenu
               anchorRef={promptCardRef}
               catalogVersion={catalogVersion}
-              disabled={isBlocked}
+              disabled={isBlocked || inCall}
               getOverseer={getOverseer}
               chatExists={!newChat}
               skillSelected={selectedSlashCommand !== null}
@@ -1070,7 +1088,7 @@ export const ChatComposer = ({
               onAddConnection={handleAttachOpen}
               onSelectSkill={selectSkillFromAddMenu}
             />
-            {dictation.supported && (
+            {dictation.supported && !inCall && (
               <ComposerDictationButton
                 status={dictation.status}
                 disabled={isBlocked || isSending}
@@ -1131,7 +1149,21 @@ export const ChatComposer = ({
                 loading={modelsLoading}
                 onModelChange={onModelChange}
               />
-              {isAgentActive && onStop && (
+              {voice && voice.snapshot.phase === "idle" && (
+                <WorkshopIconButton
+                  onClick={() => {
+                    // A call takes the microphone; words dictated so far are dropped.
+                    dictation.discard();
+                    void voice.controller.start(voice.chatId);
+                  }}
+                  disabled={isBlocked}
+                  className="!h-10 !w-10 sm:!h-8 sm:!w-8"
+                  aria-label="Start voice mode"
+                >
+                  <HeadsetIcon size={16} />
+                </WorkshopIconButton>
+              )}
+              {!inCall && isAgentActive && onStop && (
                 // A steer still being sent can't be handed back to the draft yet.
                 <WorkshopIconButton
                   onClick={handleStop}
@@ -1150,7 +1182,7 @@ export const ChatComposer = ({
                   </svg>
                 </WorkshopIconButton>
               )}
-              {(!isAgentActive || !onStop || canSteer) && (
+              {!inCall && (!isAgentActive || !onStop || canSteer) && (
                 <WorkshopIconButton
                   onClick={submitMessage}
                   disabled={!canSend && !canSteer}
