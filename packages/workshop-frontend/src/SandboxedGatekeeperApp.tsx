@@ -38,6 +38,9 @@ import { appHistoryBack } from './features/app-history/appHistory'
 import { dropAppTours, requestTour } from "./features/tour/tourStore";
 import { openCommandPalette } from './components/AppShell/commandPaletteBus'
 import { createRateLimitedCapability } from './rateLimitedCapability'
+import type { RateLimitOptions } from './rateLimitedCapability'
+import type { GatekeeperAppUiReceiver } from '@gadgets/workshop-shared/app-host'
+import { fetchEntryScript } from './features/stale-session/versionChecks'
 import { useTheme } from './ThemeContext'
 import { useServerConfig } from './ServerConfigContext'
 import { forwardTrustedFrameError } from './errorReporting'
@@ -131,6 +134,9 @@ type GatekeeperAppHostControls = {
   updateWorkshop(status: WorkshopStatus): void
   pushRoute(route: string): void
   suspendPresentation(): void
+  /** Swap `ui` under the live session of an app that subscribed to it; false (nothing changed) otherwise. */
+  replaceUi(capability: unknown): boolean
+  announceEntryScript(entryScript: string): void
   dispose(): void
 }
 
@@ -154,8 +160,8 @@ const overlayZIndex = 2147483000
 
 /**
  * The document an app frame loads. A fresh `ui` capability (e.g. after the Workshop socket
- * reconnected) is reachable only through a reloaded document, because a loaded app handshakes once;
- * the owner gives every such document its own `documentKey`.
+ * reconnected) reaches a loaded app that called `subscribeUi` without a reload; any other app is
+ * reloaded, and a different document gets its own `documentKey`.
  */
 export type AppFrameDocument = { iframeUrl: string } | { iframeHtml: string }
 
@@ -186,6 +192,15 @@ function iframeStyleForOverlay(overlay: OverlayState): CSSProperties {
   }
 }
 
+// Limits on the app's calls into the gatekeeper's `ui` capability.
+const UI_RATE_LIMIT: RateLimitOptions = {
+  maxConcurrency: 8,
+  maxCallsPerMinute: 600,
+  maxPendingCalls: 128,
+  onRateLimit: 'throttle',
+  label: 'Gatekeeper app',
+}
+
 // The host capability exposed to the sandboxed app (the gatekeeper's iframe UI) over the MessagePort
 // RPC session. The app uses `ui` to reach the gatekeeper's own capability, which Workshop relays and
 // rate-limits. `setPresenting` stays in Workshop and only grows/restores the iframe's layout.
@@ -193,8 +208,8 @@ function iframeStyleForOverlay(overlay: OverlayState): CSSProperties {
 // The app can call every public method of an RpcTarget, so anything only the Workshop may call is a
 // `#` method, reached through controls().
 class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost, GatekeeperAppThemeHost {
-  readonly #ui: RpcStub<RpcTarget>
-  readonly #disposeRateLimiter: () => void
+  #ui: RpcStub<RpcTarget>
+  #disposeRateLimiter: () => void
   readonly #present: PresentController
   readonly #openTarget: OpenTarget
   readonly #openPrompt: OpenPrompt
@@ -210,6 +225,8 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost, Gate
   #presenting = false
   #theme: GatekeeperAppTheme
   #themeReceiver: RpcStub<GatekeeperAppThemeReceiver> | null = null
+  // The app's receiver for a replaced `ui` (see subscribeUi); without one a new `ui` reloads the frame.
+  #uiReceiver: RpcStub<GatekeeperAppUiReceiver> | null = null
   #routeReceiver: RpcStub<GatekeeperAppRouteReceiver> | null = null
   // The app's receiver for the path view of its route (see subscribePath).
   #pathReceiver: RpcStub<GatekeeperAppPathReceiver> | null = null
@@ -240,13 +257,7 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost, Gate
   ) {
     super()
     this.#theme = theme
-    const { capability: ui, dispose } = createRateLimitedCapability(capability, {
-      maxConcurrency: 8,
-      maxCallsPerMinute: 600,
-      maxPendingCalls: 128,
-      onRateLimit: 'throttle',
-      label: 'Gatekeeper app',
-    })
+    const { capability: ui, dispose } = createRateLimitedCapability(capability, UI_RATE_LIMIT)
     this.#ui = ui
     this.#disposeRateLimiter = dispose
     this.#present = present
@@ -269,6 +280,8 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost, Gate
       updateWorkshop: (status) => host.#updateWorkshop(status),
       pushRoute: (route) => host.#pushRoute(route),
       suspendPresentation: () => host.#suspendPresentation(),
+      replaceUi: (capability) => host.#replaceUi(capability),
+      announceEntryScript: (entryScript) => host.#announceEntryScript(entryScript),
       dispose: () => host.#dispose(),
     }
   }
@@ -366,6 +379,47 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost, Gate
       Promise.resolve(receiver.setTheme(theme)).catch(() => this.#dropThemeReceiver(receiver))
     } catch {
       this.#dropThemeReceiver(receiver)
+    }
+  }
+
+  // The app keeps its document across a re-acquired `ui` (see #replaceUi) once it registers here.
+  subscribeUi(receiver: RpcStub<GatekeeperAppUiReceiver>): void {
+    this.#uiReceiver?.[Symbol.dispose]?.()
+    // The argument stub is disposed when this call returns, so keep our own dup (released in dispose).
+    this.#uiReceiver = receiver.dup()
+  }
+
+  #dropUiReceiver(receiver: RpcStub<GatekeeperAppUiReceiver>) {
+    if (this.#uiReceiver !== receiver) return
+    receiver[Symbol.dispose]?.()
+    this.#uiReceiver = null
+  }
+
+  // Point `ui` at a fresh capability and tell the app; refused (false) when the app never subscribed.
+  #replaceUi(capability: unknown): boolean {
+    const receiver = this.#uiReceiver
+    if (!receiver) return false
+    this.#disposeRateLimiter()
+    const { capability: ui, dispose } = createRateLimitedCapability(capability, UI_RATE_LIMIT)
+    this.#ui = ui
+    this.#disposeRateLimiter = dispose
+    try {
+      Promise.resolve(receiver.uiReplaced()).catch(() => this.#dropUiReceiver(receiver))
+    } catch {
+      this.#dropUiReceiver(receiver)
+    }
+    // Swapped even when the notice failed.
+    return true
+  }
+
+  // Tell a subscribed app which entry script a fresh load of its document would run.
+  #announceEntryScript(entryScript: string) {
+    const receiver = this.#uiReceiver
+    if (!receiver) return
+    try {
+      Promise.resolve(receiver.latestEntryScript(entryScript)).catch(() => this.#dropUiReceiver(receiver))
+    } catch {
+      this.#dropUiReceiver(receiver)
     }
   }
 
@@ -624,6 +678,8 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost, Gate
     this.#cancelUserPicker()
     this.#themeReceiver?.[Symbol.dispose]?.()
     this.#themeReceiver = null
+    this.#uiReceiver?.[Symbol.dispose]?.()
+    this.#uiReceiver = null
     this.#workshopReceiver?.[Symbol.dispose]?.()
     this.#workshopReceiver = null
     this.#tourLocator?.[Symbol.dispose]?.();
@@ -675,10 +731,16 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
   const invalidatedRef = useRef(false)
   // A handshake that arrived before the frame was acquired; the session starts once it is.
   const pendingPortRef = useRef<MessagePort | null>(null)
+  // The frame the live session relays to; a new one for the same document swaps `ui` (see below).
+  const frameRef = useRef(frame)
+  // Starts the session of the loaded document (set while its session effect is live).
+  const connectRef = useRef<((port: MessagePort) => void) | null>(null)
+  // Bumped to reload the same document: its app cannot take a new `ui` in place.
+  const [reloads, setReloads] = useState(0)
   useEffect(() => () => {
     pendingPortRef.current?.close()
     pendingPortRef.current = null
-  }, [documentKey])
+  }, [documentKey, reloads])
   const [overlay, setOverlay] = useState<OverlayState>(null)
   // The open picker owns the receiver dup and settles `selectUsers()` on close or cancellation.
   // State drives rendering; the ref lets callbacks check identity before settling, so late
@@ -829,6 +891,7 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
         setOverlayPhase(null)
         return
       }
+      const frame = frameRef.current
       if (invalidatedRef.current || !frame?.ui) {
         port.close()
         return
@@ -882,7 +945,8 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
         // proxying Durable Object was evicted or reset) while the Workshop socket stays healthy, so
         // the reconnect path never fires; the owner must fetch a fresh frame.
         onSendError: (error) => {
-          if (classifyRpcError(error) === 'do-reset') onCapabilityLostRef.current(frame, error)
+          const current = frameRef.current
+          if (current && classifyRpcError(error) === 'do-reset') onCapabilityLostRef.current(current, error)
         },
       })
       connectedRef.current = true
@@ -899,7 +963,7 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
         event, frameWindow, { surface: 'gatekeeper-app', gatekeeperVendorId },
       )) return
       if (event.data?.type === 'handshake' && event.ports?.[0]) {
-        if (frame) {
+        if (frameRef.current) {
           connect(event.ports[0])
         } else {
           pendingPortRef.current?.close()
@@ -908,15 +972,11 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
       }
     }
 
+    connectRef.current = connect
     window.addEventListener('message', handleMessage)
-    // The document handshook while the frame was being acquired: start its session now.
-    if (frame && pendingPortRef.current) {
-      const port = pendingPortRef.current
-      pendingPortRef.current = null
-      connect(port)
-    }
     return () => {
       window.removeEventListener('message', handleMessage)
+      connectRef.current = null
       sessionRef.current?.[Symbol.dispose]?.()
       sessionRef.current = null
       hostRef.current?.dispose()
@@ -924,14 +984,47 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
       dropAppTours(gatekeeperVendorId);
       setOverlayPhase(null)
     }
-    // One session per acquired frame (a new frame comes with a new document key, so it always
-    // handshakes again); handler changes reach the live session through handlersRef instead of tearing it down.
-  }, [frame, gatekeeperVendorId, present, setOverlayPhase, openUserPicker, cancelUserPicker])
+    // One session per loaded document (documentKey + reloads); a new frame for the same document swaps
+    // `ui` (the frame effect below); handler changes reach the live session through handlersRef.
+  }, [documentKey, reloads, gatekeeperVendorId, present, setOverlayPhase, openUserPicker, cancelUserPicker])
+
+  // Declared after the session effect: when the document changes too, its cleanup has already dropped
+  // the old host, so a new document never gets a swap (its own handshake connects it).
+  useEffect(() => {
+    const previous = frameRef.current
+    frameRef.current = frame
+    if (!frame || frame === previous) return
+    // A document that handshook twice is dead: reload it.
+    if (invalidatedRef.current) {
+      setReloads((n) => n + 1)
+      return
+    }
+    const host = hostRef.current
+    if (host) {
+      // A loaded app keeps its document (and the user's input) when it subscribed; any other app reloads.
+      if (!host.replaceUi(frame.ui)) {
+        setReloads((n) => n + 1)
+        return
+      }
+      if (frame.iframeUrl !== undefined) {
+        void fetchEntryScript(frame.iframeUrl).then((entry) => {
+          if (entry !== undefined && hostRef.current === host) host.announceEntryScript(entry)
+        })
+      }
+      return
+    }
+    // The document handshook while the frame was being acquired: start its session now.
+    const port = pendingPortRef.current
+    if (port && connectRef.current) {
+      pendingPortRef.current = null
+      connectRef.current(port)
+    }
+  }, [frame])
 
   return (
     <>
       <iframe
-        key={documentKey}
+        key={`${documentKey}:${reloads}`}
         ref={iframeRef}
         // A frame URL is validated by the page (isAppFrameUrl); it loads inside the same sandbox.
         {...('iframeUrl' in frameDocument ? { src: frameDocument.iframeUrl } : { srcDoc: frameDocument.iframeHtml })}
