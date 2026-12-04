@@ -43,6 +43,7 @@ import {
   CONNECT_FLOW_LIFETIME_MS, handoffTargetOrigin, hashPresentedSecret, newSecretToken,
   PENDING_HANDOFF_LIFETIME_MS,
 } from "../connect-handoff.js";
+import { signInTarget } from "./sign-in-links.js";
 
 const logger = createWorkshopLogger("workshop.auth");
 
@@ -214,8 +215,10 @@ export class LoginConnectCallbackImpl
         await pending.fail("This account has no verified email, so it can't be used to sign in.");
         return;
       }
-      const userStub = this.ctx.exports.UserDurableObject.get(
-          this.ctx.exports.UserDurableObject.idFromName(email));
+      // A linked email signs in to the account it links to (sign-in-links.ts).
+      const users = this.ctx.exports.UserDurableObject;
+      const signInAccount = (await signInTarget(users, email)) ?? email;
+      const userStub = users.get(users.idFromName(signInAccount));
       // Closed signups block first-time account creation here too (not just password signup); an
       // existing user signing in is unaffected.
       const signupsEnabled = (await readAdminConfig(this.env)).signupsEnabled;
@@ -235,9 +238,9 @@ export class LoginConnectCallbackImpl
             account, this.ctx.props.vendorId, expiresAt);
         await pending.link(userStub.id.toString(), accountId);
       }
-      // Session tokens are "<doName>:<secret>"; PublicApi.authenticate() routes via idFromName of
-      // the first part. The user DO is keyed by email, so the prefix must be the email.
-      await pending.deliver(`${email}:${secret}`, ticketHash);
+      // Session tokens are "<account id>:<secret>"; PublicApi.authenticate() routes via idFromName of
+      // the first part, so the prefix is the account the email resolved to.
+      await pending.deliver(`${signInAccount}:${secret}`, ticketHash);
       loginLogger.info("gatekeeper login finished", {
         event: "gatekeeper.login.finished", outcome: "ok",
       });
