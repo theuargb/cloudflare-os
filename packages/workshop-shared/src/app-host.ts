@@ -138,6 +138,12 @@ export interface GatekeeperAppHost extends RpcTarget, GatekeeperAppNavigation {
   /** Register for Workshop-side navigation; returns the route to open (from the Workshop URL). */
   subscribeRoute(receiver: RpcStub<GatekeeperAppRouteReceiver>): string;
   /**
+   * Keep this document when the Workshop re-acquires the app's `ui` (its socket reconnected, a deploy
+   * replaced the backend, the capability was reset): the host swaps `ui` under the live session and calls
+   * the receiver instead of reloading the frame. Without a subscription the frame reloads.
+   */
+  subscribeUi(receiver: RpcStub<GatekeeperAppUiReceiver>): void;
+  /**
    * Report an in-app navigation so the Workshop mirrors it into its URL; `mode` (default `replace`)
    * decides whether Back returns to the previous screen. Invalid routes or modes throw.
    */
@@ -247,6 +253,14 @@ export type WorkshopStatus = {
 /** Frame side of the Workshop status: pushed on every change. */
 export interface GatekeeperAppWorkshopReceiver extends RpcTarget {
   setWorkshop(status: WorkshopStatus): void;
+}
+
+/** Frame side of a re-acquired `ui` capability (GatekeeperAppHost.subscribeUi). */
+export interface GatekeeperAppUiReceiver extends RpcTarget {
+  /** `host.ui` now reaches a new capability; capabilities obtained from the old one are dead. */
+  uiReplaced(): void;
+  /** After a replacement: the module entry script a fresh load of this frame's document would run. */
+  latestEntryScript(entryScript: string): void;
 }
 
 /**
