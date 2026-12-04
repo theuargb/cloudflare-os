@@ -70,7 +70,7 @@ export function HomePageContent({ prompt }: HomeSearch) {
   useEffect(() => {
     if (!prompt) return;
     setSeed((previous) => ({ text: prompt, nonce: (previous?.nonce ?? 0) + 1 }));
-    navigate({ to: "/", search: {}, replace: true });
+    navigate({ to: ".", search: {}, replace: true });
   }, [navigate, prompt]);
 
   useEffect(() => {
