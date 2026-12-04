@@ -11,6 +11,9 @@ function disposeFrame(frame: GatekeeperUiFrame | null) {
   (frame?.ui as { [Symbol.dispose]?(): void } | undefined)?.[Symbol.dispose]?.()
 }
 
+// What a frame loads: frames with the same document share one loaded iframe.
+const documentOf = (frame: GatekeeperUiFrame) => frame.iframeUrl ?? `srcdoc:${frame.iframeHtml ?? ''}`
+
 const UNAVAILABLE = 'This app is not available on this deployment.'
 
 // A fresh frame is never replaced sooner than this after it was acquired, so a backend that keeps
@@ -20,7 +23,7 @@ const FRAME_REACQUIRE_MIN_INTERVAL_MS = 10_000
 // The frame URL of the app's last acquisition. The next visit loads that document right away, in
 // parallel with acquiring the frame; its handshake waits for the frame's `ui` capability.
 const frameUrlKey = (appId: string) => `gadgets:app-frame-url:${appId}`
-// The key of the document loaded before acquisition; the first acquired frame with the same URL keeps it.
+// The key of the document loaded before acquisition; a frame for the same document keeps it.
 const SPECULATIVE_DOCUMENT_KEY = 'speculative'
 let nextDocumentKey = 0
 
@@ -56,11 +59,13 @@ export default function GatekeeperAppPage({ appId, route, visible, onRouteChange
 }) {
   const { authenticatedApi } = useAuthenticatedApi()
   // Wrap the frame in an object: it holds a `ui` RPC stub, and we never want useState's setter to
-  // treat a stored value as an updater function. Every acquired frame gets its own document key.
+  // treat a stored value as an updater function.
   const [state, setState] = useState<{ frame: GatekeeperUiFrame, documentKey: string } | null>(null)
   const [speculativeUrl] = useState(() => readFrameUrl(appId))
-  // Whether a frame was acquired yet: only the first may adopt the speculative document.
-  const adoptedRef = useRef(false)
+  // The document shown now and its key: a later frame for the same document keeps the key.
+  const shownRef = useRef<{ source: string, key: string } | null>(
+    speculativeUrl === null ? null : { source: speculativeUrl, key: SPECULATIVE_DOCUMENT_KEY },
+  )
   const [error, setError] = useState<string | null>(null)
   // Bumped to fetch a fresh frame when the current one's server-side capability died.
   const [generation, setGeneration] = useState(0)
@@ -97,11 +102,12 @@ export default function GatekeeperAppPage({ appId, route, visible, onRouteChange
         currentFrameRef.current = frame
         acquiredAtRef.current = Date.now()
         rememberFrameUrl(appId, frame.iframeUrl ?? null)
-        // A first frame at the URL already loading keeps that document (its held handshake connects);
-        // any other frame loads a fresh document, which is how a new capability reaches the app.
-        const adopt = !adoptedRef.current && frame.iframeUrl !== undefined && frame.iframeUrl === speculativeUrl
-        adoptedRef.current = true
-        setState({ frame, documentKey: adopt ? SPECULATIVE_DOCUMENT_KEY : `frame-${++nextDocumentKey}` })
+        // A frame for the document already shown keeps it (the app swaps `ui`, or SandboxedGatekeeperApp
+        // reloads an app that never subscribed); another document gets a new key.
+        const source = documentOf(frame)
+        const key = shownRef.current?.source === source ? shownRef.current.key : `frame-${++nextDocumentKey}`
+        shownRef.current = { source, key }
+        setState({ frame, documentKey: key })
       })
       .catch((err) => {
         console.error('Failed to load gatekeeper app:', err)
