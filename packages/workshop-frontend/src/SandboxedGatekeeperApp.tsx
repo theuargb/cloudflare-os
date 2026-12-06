@@ -112,6 +112,7 @@ type WorkshopControls = {
   isShell: () => boolean,
   status: () => WorkshopStatus,
   open: (page: WorkshopPage) => void,
+  sendPrompt: (prompt: string) => void,
   setThemeMode: (mode: WorkshopThemeMode) => void,
   signOut: () => void,
   setUiLocale: (code: string) => void,
@@ -452,6 +453,13 @@ class GatekeeperAppHostImpl extends RpcTarget implements GatekeeperAppHost, Gate
     } catch {
       this.#dropWorkshopReceiver(receiver)
     }
+  }
+
+  // Unlike `openPrompt` (any app, draft only), the shell app may start a chat in the user's name.
+  sendPrompt(prompt: unknown): void {
+    this.#requireShell()
+    if (typeof prompt !== 'string') throw new TypeError('Invalid prompt.')
+    this.#workshop.sendPrompt(normalizeGatekeeperAppPrompt(prompt))
   }
 
   openWorkshop(page: unknown): void {
@@ -930,6 +938,8 @@ export default function SandboxedGatekeeperApp({ frame, frameDocument, documentK
           isShell: () => shellAppIdRef.current === gatekeeperVendorId,
           status: () => workshopStatusRef.current,
           open: (page) => void handlersRef.current.navigate({ to: WORKSHOP_PAGE_PATHS[page] }),
+          sendPrompt: (prompt) =>
+            void handlersRef.current.navigate({ to: WORKSHOP_PAGE_PATHS.chat, search: { prompt, send: true } }),
           setThemeMode: (mode) => handlersRef.current.setThemeMode(mode),
           signOut: () => handlersRef.current.logout(),
           setUiLocale: (code) => {
