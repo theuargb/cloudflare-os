@@ -183,6 +183,25 @@ describe('external browser relay', () => {
     expect(returned.record).toBeNull()
   })
 
+  it('relays to a desktop loopback callback and rejects any other callback', () => {
+    const callback = 'http://127.0.0.1:49152/authpopup'
+    const bootstrap = nativeAuthRelay(new URL(nativeAuthStartUrl(FLOW, ID, callback)).hash, null, 1000)!
+    expect(bootstrap.destination).toBe(FLOW)
+    const returned = nativeAuthRelay('#' + TICKET, bootstrap.record, 2000)!
+    expect(returned.destination).toBe(`${callback}?id=${ID}&ticket=${TICKET}`)
+    for (const bad of ['http://evil.example/authpopup', 'http://127.0.0.1:80/authpopup',
+      'https://127.0.0.1:49152/authpopup', 'http://127.0.0.1:49152/other']) {
+      const hash = '#native-auth=' + encodeURIComponent(JSON.stringify({ id: ID, url: FLOW, callback: bad }))
+      expect(nativeAuthRelay(hash, null, 1000)).toBeNull()
+      expect(nativeAuthRelay('#' + TICKET, JSON.stringify({ id: ID, expiresAt: 2000, callback: bad }), 1000)).toBeNull()
+    }
+    const auth = { open: vi.fn<(id: string, url: string) => void>(), close: vi.fn<(id: string) => void>() }
+    vi.stubGlobal('cloudflareOSNative', { version: 1, isAvailable: () => true, loginReady: vi.fn<() => void>(),
+      returnToInstalls: vi.fn<() => void>(), authentication: { ...auth, callback: 'http://evil.example/x' } })
+    expect(() => openNativeAuthPopup(FLOW, vi.fn<(ticket: string) => Promise<void>>())).toThrow(/invalid sign-in callback/)
+    expect(auth.open).not.toHaveBeenCalled()
+  })
+
   it('does not relay unsolicited, malformed, expired or replayed handoff links', () => {
     expect(nativeAuthRelay('#' + TICKET, null, 1000)).toBeNull()
     expect(nativeAuthRelay('#bad', JSON.stringify({ id: ID, expiresAt: 2000 }), 1000)).toBeNull()
