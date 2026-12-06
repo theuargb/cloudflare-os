@@ -87,6 +87,7 @@ export { OverseerDurableObject, GatekeeperLoopback, GatekeeperHookLoopback,
 
 // Re-export the loopback that applies the workspace's fetch policy.
 export { FetchLoopback };
+export { ModelRunner } from "./model-runner.js";
 
 // Re-export the service-binding entrypoint that streams chat attachments to modules.
 export { ChatAttachmentContent } from "./chat-attachment-content";

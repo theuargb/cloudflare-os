@@ -31,6 +31,10 @@
       "types": "./src/limits.ts",
       "import": "./src/limits.ts"
     },
+    "./model-runner": {
+      "types": "./src/model-runner.ts",
+      "import": "./src/model-runner.ts"
+    },
     "./code-change": {
       "types": "./src/code-change.ts",
       "import": "./src/code-change.ts"
