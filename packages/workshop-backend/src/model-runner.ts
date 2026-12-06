@@ -1,15 +1,15 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
-import type { Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEventStream, Context, Message } from "@earendil-works/pi-ai";
 import {
   DECISION_MODELS, EXTRACTION_MODELS, type DecideRequest, type DecideResult,
-  type ExtractRequest, type ExtractResult, type ModelRunRequest, type ModelRunResult, type RunnerModel,
-  type ToMarkdownRequest, type ToMarkdownResult,
+  type ExtractRequest, type ExtractResult, type ModelRunRequest, type ModelRunResult, type ModelStreamEvent,
+  type RunnerModel, type ToMarkdownRequest, type ToMarkdownResult,
 } from "@gadgets/workshop-shared/model-runner";
 import type { AiChatAuthorInfo } from "@gadgets/workshop-shared/api";
 import { modelKind } from "@gadgets/workshop-shared/api";
 import { getAiGatewayConfig, getGatewayModels, type AiGatewayConfig, type GatewayModels } from "./ai-gateway.js";
-import { getModel } from "./ai-models.js";
+import { getModel, type ModelHandle, type ModelStreamOptions } from "./ai-models.js";
 import { decodeJevResponse } from "./jev-response.js";
 import { decodeExtractionResponse } from "./extraction-response.js";
 import { createWorkshopLogger } from "./observability";
@@ -197,11 +197,62 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
    * attribution. Errors carry stable `.code`: AI_UNAVAILABLE, AI_LIMIT, AI_INPUT_REJECTED.
    */
   async run(req: ModelRunRequest): Promise<ModelRunResult> {
+    const { handle, context, options } = await this.#prepare(req);
+    try {
+      const stream = handle.stream(handle.model, context, options);
+      return finishRun(await stream.result(), handle, req);
+    } catch (error) {
+      throw codedAiError(error);
+    }
+  }
+
+  /**
+   * `run` as UTF-8 NDJSON of `ModelStreamEvent`: text deltas as the model writes them, then one
+   * `done` (the same result `run` returns) or `error` line. Request and model errors throw before
+   * any stream exists, like `run`; cancelling the stream aborts the model request.
+   */
+  async stream(req: ModelRunRequest): Promise<ReadableStream<Uint8Array>> {
+    const { handle, context, options } = await this.#prepare(req);
+    const abort = new AbortController();
+    let source: AssistantMessageEventStream;
+    try {
+      source = handle.stream(handle.model, context, { ...options, signal: abort.signal });
+    } catch (error) {
+      throw codedAiError(error);
+    }
+    return new ReadableStream({
+      type: "bytes",
+      async start(controller) {
+        const send = (event: ModelStreamEvent) => {
+          if (abort.signal.aborted) return;
+          try {
+            controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+          } catch { /* the reader is gone */ }
+        };
+        try {
+          for await (const event of source) {
+            if (event.type === "text_delta") send({ type: "text", delta: event.delta });
+          }
+          send({ type: "done", result: finishRun(await source.result(), handle, req) });
+        } catch (error) {
+          const coded = codedAiError(error) as Error & { code: AiErrorCode };
+          send({ type: "error", code: coded.code, message: coded.message });
+        }
+        if (!abort.signal.aborted) controller.close();
+      },
+      cancel() {
+        abort.abort();
+      },
+    });
+  }
+
+  /** Validate a run request, resolve its model, and build the pi context; throws coded errors. */
+  async #prepare(req: ModelRunRequest): Promise<{ handle: ModelHandle; context: Context; options: ModelStreamOptions }> {
     if (!req?.modelId?.trim() || !req.messages?.length || !req.initiator?.actorId?.trim()) {
       throw aiError("AI_INPUT_REJECTED", "Invalid AI request.");
     }
 
-    let configured = (await this.#models()).resolve(req.modelId);
+    const configured = (await this.#models()).resolve(req.modelId);
     if (!configured) throw aiError("AI_UNAVAILABLE", "The requested AI model is unavailable.");
 
     // Build system prompt; inject JSON schema instruction when no native structured output
@@ -214,7 +265,7 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
     }
 
     // Convert messages to pi-ai format (ImageContent carries files incl. PDFs)
-    const piMessages: Message[] = req.messages.map((msg) => {
+    const messages: Message[] = req.messages.map((msg) => {
       const parts: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [];
       for (const part of msg.parts) {
         if (part.type === "text") {
@@ -236,50 +287,56 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
         id: req.initiator.actorId,
         name: req.initiator.actorId,
       }, { metadata: { source: "model-binding" } });
-
-      const stream = await handle.stream(handle.model, {
-        systemPrompt: systemPrompt || undefined,
-        messages: piMessages,
-      }, {
-        maxTokens: req.maxOutputTokens,
-        thinking: false,
-      });
-
-      const message = await stream.result();
-      if (message.stopReason === "error" || message.stopReason === "aborted") {
-        const status = handle.lastResponse?.status;
-        if (status === 429) throw aiError("AI_LIMIT", "AI rate limit exceeded.");
-        if (status && status >= 400 && status < 500) throw aiError("AI_INPUT_REJECTED", "AI input rejected.");
-        throw aiError("AI_UNAVAILABLE", "The AI request failed.");
-      }
-
-      const text = message.content
-        .filter((block): block is { type: "text"; text: string } =>
-          typeof block === "object" && "type" in block && block.type === "text")
-        .map((block) => block.text)
-        .join("");
-
-      // pi Usage: { input, output, cacheRead, cacheWrite, totalTokens, cost }
-      const usage = {
-        inputTokens: message.usage?.input ?? 0,
-        outputTokens: message.usage?.output ?? 0,
+      return {
+        handle,
+        context: { systemPrompt: systemPrompt || undefined, messages },
+        options: { maxTokens: req.maxOutputTokens, thinking: false },
       };
-
-      let json: unknown;
-      if (req.responseSchema) {
-        try {
-          const trimmed = text.trim();
-          const fenced = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/);
-          json = JSON.parse(fenced ? fenced[1] : trimmed);
-        } catch { /* json stays undefined — caller handles missing structured output */ }
-      }
-
-      return { text, json, usage };
     } catch (error) {
-      if (error instanceof Error && "code" in error) throw error;
-      throw aiError("AI_UNAVAILABLE", "The AI request failed.");
+      throw codedAiError(error);
     }
   }
+}
+
+const encoder = new TextEncoder();
+
+/** A coded ModelRunner error as-is; anything else becomes AI_UNAVAILABLE. */
+function codedAiError(error: unknown): Error {
+  if (error instanceof Error && "code" in error) return error;
+  return aiError("AI_UNAVAILABLE", "The AI request failed.");
+}
+
+/** Map a finished pi message to a `ModelRunResult`, or throw the coded error its stop reason means. */
+function finishRun(message: AssistantMessage, handle: ModelHandle, req: ModelRunRequest): ModelRunResult {
+  if (message.stopReason === "error" || message.stopReason === "aborted") {
+    const status = handle.lastResponse?.status;
+    if (status === 429) throw aiError("AI_LIMIT", "AI rate limit exceeded.");
+    if (status && status >= 400 && status < 500) throw aiError("AI_INPUT_REJECTED", "AI input rejected.");
+    throw aiError("AI_UNAVAILABLE", "The AI request failed.");
+  }
+
+  const text = message.content
+    .filter((block): block is { type: "text"; text: string } =>
+      typeof block === "object" && "type" in block && block.type === "text")
+    .map((block) => block.text)
+    .join("");
+
+  // pi Usage: { input, output, cacheRead, cacheWrite, totalTokens, cost }
+  const usage = {
+    inputTokens: message.usage?.input ?? 0,
+    outputTokens: message.usage?.output ?? 0,
+  };
+
+  let json: unknown;
+  if (req.responseSchema) {
+    try {
+      const trimmed = text.trim();
+      const fenced = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/);
+      json = JSON.parse(fenced ? fenced[1] : trimmed);
+    } catch { /* json stays undefined — caller handles missing structured output */ }
+  }
+
+  return { text, json, usage };
 }
 
 /**

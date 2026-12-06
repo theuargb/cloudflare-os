@@ -116,6 +116,12 @@ export type ModelRunRequest = {
 /** The result of `ModelRunner.run`; `json` is absent when no schema was given or it did not parse. */
 export type ModelRunResult = { text: string; json?: unknown; usage: ModelUsage };
 
+/** One UTF-8 NDJSON line of `ModelRunner.stream`: text deltas, then exactly one `done` or `error`. */
+export type ModelStreamEvent =
+  | { type: "text"; delta: string }
+  | { type: "done"; result: ModelRunResult }
+  | { type: "error"; code: "AI_UNAVAILABLE" | "AI_LIMIT" | "AI_INPUT_REJECTED"; message: string };
+
 /** A request to `ModelRunner.decide`: evaluate one state against typed questions. */
 export type DecideRequest = {
   modelId: string;
