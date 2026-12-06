@@ -397,16 +397,14 @@ const WORKSPACE_TRANSITION_MS = 200
 
 const isBrowser = typeof window !== 'undefined'
 
-// Below Tailwind's `md` breakpoint the chat and the workspace pane take turns filling the screen
-// (the `max-md:` classes in the layout below), where above it they sit side by side. The query is
-// the one `max-md:` compiles to, so the two agree at fractional widths and at any root font size.
-const SINGLE_PANE_QUERY = '(width < 48rem)'
-const isSinglePaneLayout = () => window.matchMedia?.(SINGLE_PANE_QUERY).matches ?? false
-// For what renders by the layout, so it follows a rotation or a resize across the breakpoint.
-const subscribeToSinglePaneLayout = (onChange: () => void) => {
-  const query = window.matchMedia?.(SINGLE_PANE_QUERY)
-  query?.addEventListener('change', onChange)
-  return () => query?.removeEventListener('change', onChange)
+// Below 48rem of editor width (the `@3xl` container size) the chat and the workspace pane take turns
+// filling the editor (the `@max-3xl:` classes in the layout below), where above it they sit side by
+// side. The editor is a size container, so a narrow host (a side panel) gets the single-pane layout
+// like a phone does; this check reads the same width.
+function isSinglePaneLayout(root: HTMLElement | null): boolean {
+  if (!root) return window.matchMedia?.('(width < 48rem)').matches ?? false
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  return root.getBoundingClientRect().width < 48 * rem
 }
 
 function clampChatWidth(width: number) {
@@ -470,6 +468,8 @@ export default function GadgetEditor() {
   const params = useParams({ strict: false }) as { id?: string }
   const id = params.id
   const navigate = useNavigate()
+  // The editor's size container (see isSinglePaneLayout).
+  const editorRootRef = useRef<HTMLDivElement>(null)
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
   const publicApi = useRpcStub()
 
@@ -1079,7 +1079,18 @@ export default function GadgetEditor() {
       })
     },
   })
-  const singlePane = useSyncExternalStore(subscribeToSinglePaneLayout, isSinglePaneLayout, () => false)
+  // The editor's own width decides (see isSinglePaneLayout), so a resize of a side-panel host counts too.
+  const singlePane = useSyncExternalStore(
+    useCallback((onChange: () => void) => {
+      const el = editorRootRef.current
+      if (!el) return () => {}
+      const observer = new ResizeObserver(onChange)
+      observer.observe(el)
+      return () => observer.disconnect()
+    }, []),
+    () => isSinglePaneLayout(editorRootRef.current),
+    () => false,
+  )
   const {
     uiFocus: gadgetFocus, paneFocus, onFocusOpened, onWorkpieceSelected, onWorkspaceChange: forgetPaneFocus,
   } = usePaneFocus({
@@ -1108,7 +1119,7 @@ export default function GadgetEditor() {
     () => previewOffers(() => authenticatedApi.listGatekeeperVendors()), [authenticatedApi, id])
   const dismissConnectionPreview = useAutoOpenConnectionPreview(overseerStub, id, preview => {
     // With one pane, opening the preview would take the chat away from someone typing in it.
-    if (!isSinglePaneLayout()) openConnectionPreview(preview)
+    if (!isSinglePaneLayout(editorRootRef.current)) openConnectionPreview(preview)
   }, offersPreview, discarded => {
     // Its connection went with the draft: its preview closes, in the pane or behind the chat.
     if (connectionPreview?.gatekeeperId !== discarded) return
@@ -1292,7 +1303,7 @@ export default function GadgetEditor() {
   useEffect(() => {
     if (!showChatParam) return
     exitGadgetFullscreen()
-    if (isSinglePaneLayout()) setWorkspaceVisibility('closed')
+    if (isSinglePaneLayout(editorRootRef.current)) setWorkspaceVisibility('closed')
     navigate({
       to: '/workspace/$id',
       params: { id: id! },
@@ -1306,7 +1317,7 @@ export default function GadgetEditor() {
   useEffect(() => {
     if (!chatRendered || isGadgetFullscreen || shownChatId === null) return
     const chat = { workspaceId: id!, chatId: shownChatId }
-    return reportVisibleChat(() => showFullEditor && isSinglePaneLayout() ? null : chat)
+    return reportVisibleChat(() => showFullEditor && isSinglePaneLayout(editorRootRef.current) ? null : chat)
   }, [chatRendered, isGadgetFullscreen, shownChatId, id, showFullEditor])
 
   // ── the workspace's chats ────────────────────────────────────────────────────
@@ -1419,7 +1430,7 @@ export default function GadgetEditor() {
   const showChat = (chatId: number) => {
     exitGadgetFullscreen()
     navigateToChat(chatId)
-    if (isSinglePaneLayout()) setWorkspaceVisibility('closed')
+    if (isSinglePaneLayout(editorRootRef.current)) setWorkspaceVisibility('closed')
   }
   const showChatRef = useRef(showChat)
   showChatRef.current = showChat
@@ -1941,7 +1952,7 @@ export default function GadgetEditor() {
   const mobileMoreActive = showFullEditor && !paneShowsActivity && activeTab !== mobilePrimaryTab
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
+    <div ref={editorRootRef} className="@container relative flex h-full flex-col overflow-hidden bg-kumo-base">
       {/* ═══ TOP BAR ════════════════════════════════════════════════════════════ */}
       <div
         className="relative flex items-center justify-between px-4 sm:px-6 backdrop-blur-md border-b border-kumo-line flex-shrink-0 gap-3"
@@ -1974,19 +1985,19 @@ export default function GadgetEditor() {
                   if (e.key === 'Escape') handleCancelEdit()
                 }}
                 autoFocus
-                className="!h-9 w-[min(14rem,45vw)] bg-kumo-tint text-[16px] leading-5 font-medium md:!h-7 md:text-[14px]"
+                className="!h-9 w-[min(14rem,45vw)] bg-kumo-tint text-[16px] leading-5 font-medium @3xl:!h-7 @3xl:text-[14px]"
               />
               <WorkshopIconButton
                 onClick={handleSaveTitle}
                 disabled={!titleInput.trim()}
-                className="!h-9 !w-9 hover:text-kumo-brand disabled:opacity-30 md:!h-7 md:!w-7"
+                className="!h-9 !w-9 hover:text-kumo-brand disabled:opacity-30 @3xl:!h-7 @3xl:!w-7"
                 aria-label="Save workspace title"
               >
                 <Check size={14} />
               </WorkshopIconButton>
               <WorkshopIconButton
                 onClick={handleCancelEdit}
-                className="!h-9 !w-9 md:!h-7 md:!w-7"
+                className="!h-9 !w-9 @3xl:!h-7 @3xl:!w-7"
                 aria-label="Cancel title edit"
               >
                 <X size={14} />
@@ -1997,7 +2008,7 @@ export default function GadgetEditor() {
               <span className="text-[14px] leading-5 font-medium tracking-[-0.25px] text-kumo-default truncate">
                 {metadata.title}
               </span>
-              <span className="hidden md:inline-flex">
+              <span className="hidden @3xl:inline-flex">
                 <WorkshopIconButton
                   onClick={() => setIsEditingTitle(true)}
                   className="!h-7 !w-7 flex-shrink-0"
@@ -2018,7 +2029,7 @@ export default function GadgetEditor() {
         </div>
 
         {/* Right: presence, cost, workspace, share, blueprints */}
-        <div className="hidden flex-shrink-0 items-center gap-1 md:flex">
+        <div className="hidden flex-shrink-0 items-center gap-1 @3xl:flex">
           <GadgetPresence
             overseer={overseer.stub}
             authenticatedApi={authenticatedApi}
@@ -2100,9 +2111,9 @@ export default function GadgetEditor() {
           {metadata.storageBytes !== undefined && (
             <WorkspaceStorageIndicator storageBytes={metadata.storageBytes} />
           )}
-          <span className="md:hidden">{showReconnecting && <ReconnectingChip />}</span>
+          <span className="@3xl:hidden">{showReconnecting && <ReconnectingChip />}</span>
           {/* Desktop reaches Export from the gadget pane's tab bar, which is hidden on phones. */}
-          <span className="md:hidden">
+          <span className="@3xl:hidden">
             <GadgetExportMenu
               gadget={selectedGadgetStub}
               gadgetTitle={selectedGadgetSummary?.title ?? 'Gadget'}
@@ -2114,7 +2125,7 @@ export default function GadgetEditor() {
         </div>
       </div>
 
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-kumo-line bg-kumo-base px-2 md:hidden">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-kumo-line bg-kumo-base px-2 @3xl:hidden">
         <button
           type="button"
           onClick={() => setWorkspaceVisibility('closed')}
@@ -2281,7 +2292,7 @@ export default function GadgetEditor() {
           <div
             role="progressbar"
             aria-label="Agent working"
-            className="absolute left-0 z-10 h-0 max-md:!right-0 max-md:!top-0"
+            className="absolute left-0 z-10 h-0 @max-3xl:!right-0 @max-3xl:!top-0"
             style={{ top: simpleMode ? 0 : TABBAR_H, right: outputRailWidth }}
           >
             <div className="absolute left-0 right-0 h-0.5 bg-kumo-fill overflow-hidden">
@@ -2292,7 +2303,7 @@ export default function GadgetEditor() {
 
         {/* ── LEFT: Chat pane ──────────────────────────────────────────────────── */}
         <div
-          className={`flex flex-col flex-shrink-0 max-md:!w-full ${showFullEditor ? 'max-md:hidden' : ''} ${workspaceTransitionClass} ${showFullEditor ? 'border-r border-kumo-line' : ''}`}
+          className={`flex flex-col flex-shrink-0 @max-3xl:!w-full ${showFullEditor ? '@max-3xl:hidden' : ''} ${workspaceTransitionClass} ${showFullEditor ? 'border-r border-kumo-line' : ''}`}
           style={{
             width: showFullEditor
               ? chatWidth
@@ -2363,7 +2374,7 @@ export default function GadgetEditor() {
 
         {/* ── Resize handle ───────────────────────────────────────────────────── */}
         <div
-          className={`relative z-10 flex-shrink-0 touch-none cursor-col-resize overflow-visible bg-kumo-line max-md:hidden ${workspaceTransitionClass}`}
+          className={`relative z-10 flex-shrink-0 touch-none cursor-col-resize overflow-visible bg-kumo-line @max-3xl:hidden ${workspaceTransitionClass}`}
           style={{ width: showFullEditor ? 1 : 0 }}
           onPointerDown={handleResizePointerDown}
           onPointerMove={handleResizePointerMove}
@@ -2376,7 +2387,7 @@ export default function GadgetEditor() {
 
         {/* ── RIGHT: App / Code / Connections tabs ───────────────────────────── */}
         <div
-          className={`flex flex-shrink-0 min-w-0 overflow-hidden bg-kumo-base max-md:!w-full max-md:!opacity-100 ${!showFullEditor ? 'max-md:hidden' : ''} ${workspaceTransitionClass}`}
+          className={`flex flex-shrink-0 min-w-0 overflow-hidden bg-kumo-base @max-3xl:!w-full @max-3xl:!opacity-100 ${!showFullEditor ? '@max-3xl:hidden' : ''} ${workspaceTransitionClass}`}
           style={{
             width: showFullEditor ? `calc(100% - ${chatWidth}px - 1px)` : 0,
             opacity: showFullEditor ? 1 : 0,
@@ -2384,7 +2395,7 @@ export default function GadgetEditor() {
         >
           <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
           <div
-            className="hidden flex-shrink-0 items-center gap-2 border-b border-kumo-line px-3 md:flex"
+            className="hidden flex-shrink-0 items-center gap-2 border-b border-kumo-line px-3 @3xl:flex"
             style={{ height: TABBAR_H }}
           >
             <div className="flex min-w-0 flex-1 items-center overflow-hidden">
@@ -2486,7 +2497,7 @@ export default function GadgetEditor() {
 
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {paneShowsActivity && !panePreview && (
-              <div className="flex h-11 items-center gap-1 overflow-x-auto border-b border-kumo-line px-2 md:hidden">
+              <div className="flex h-11 items-center gap-1 overflow-x-auto border-b border-kumo-line px-2 @3xl:hidden">
                 {ACTIVITY_TABS.map(tab => (
                   <PaneTab
                     key={tab.value}
@@ -2500,7 +2511,7 @@ export default function GadgetEditor() {
             )}
             {panePreview && (
               // The header above is the wide layout's: here the preview says what it is of.
-              <div className="flex h-11 flex-shrink-0 items-center gap-2 border-b border-kumo-line px-3 md:hidden">
+              <div className="flex h-11 flex-shrink-0 items-center gap-2 border-b border-kumo-line px-3 @3xl:hidden">
                 <div className="flex min-w-0 flex-1 items-center overflow-hidden">{previewLabel}</div>
               </div>
             )}
@@ -2615,7 +2626,7 @@ export default function GadgetEditor() {
         </div>
 
         {showOutputRail && (
-          <div className="flex flex-shrink-0 max-md:hidden">
+          <div className="flex flex-shrink-0 @max-3xl:hidden">
             <WorkpiecePicker
               gadgets={allGadgets}
               worktrees={allWorktrees}
@@ -2678,7 +2689,7 @@ export default function GadgetEditor() {
                 navigateToChat(chatId)
                 // The proposal is in the chat, with whatever the agent says of it, and so is the
                 // way to accept it. Where a pane hides the chat, selecting it is not showing it.
-                if (isSinglePaneLayout()) setWorkspaceVisibility('closed')
+                if (isSinglePaneLayout(editorRootRef.current)) setWorkspaceVisibility('closed')
               }}
             />
           )}
