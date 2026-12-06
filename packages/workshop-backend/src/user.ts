@@ -1,7 +1,7 @@
 import { RpcStub } from "capnweb";
 import type { BoundHookInfo, ChatReadState, ChatTimelineHead, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UnreadStateSubscriber, UserPreferences, UserPreferencesSubscriber, UserPreferencesUpdate, UserUnreadState, UnreadThread, UserUnreadSummary, WorkpieceId, WorkspaceHooks, WorkspaceHooksSubscriber, WorkspaceSummary, WorkspaceSummarySubscriber, WorkspaceUnreadSummary, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import type { WorkspaceListing } from "./workspace-listing.js";
-import { ADMIN_ACCESS_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, type AdminUserView } from "@gadgets/workshop-shared/api";
+import { ADMIN_ACCESS_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, createSignInError, SIGN_IN_ERROR_CODES, type AccountSignIns, type AdminUserView } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
 import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, ActorContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType } from "@gadgets/workshop-shared/gatekeeper";
 import type { GatekeeperAppInfo } from '@gadgets/workshop-shared/api';
@@ -43,6 +43,7 @@ import type { AdminViewTerms } from "./admin-access.js";
 import { openAdminUserView } from "./admin-user-view.js";
 import { UserSubscriptions } from "./user-subscriptions.js";
 import { withUiPreference } from "./ui-preferences.js";
+import * as signInLinks from "./auth/sign-in-links.js";
 
 const logger = createWorkshopLogger("workshop.user");
 
@@ -543,6 +544,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * existing users can still sign in.
    */
   async authenticateFromCfAccess(email: string, allowCreate: boolean): Promise<boolean> {
+    // A linked email signs in to its account; reaching its own object means a link raced in.
+    if (this.storage.linkedTo.get() !== null) throw createSignInError(SIGN_IN_ERROR_CODES.identityTaken);
     const isNew = !this.storage.created.get();
     if (isNew) {
       if (!allowCreate) {
@@ -668,24 +671,15 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return pending.handoff;
   }
 
-  async login(passwordHash: Uint8Array): Promise<string | null> {
-    let passwordHashHash = new Uint8Array(await crypto.subtle.digest('SHA-256', passwordHash));
-
-    let actualHashHash = this.storage.passwordHashHash.get();
-    if (!actualHashHash) {
-      return null;
-    }
-
-    if (!bytesEqual(passwordHashHash, actualHashHash)) {
-      return null;
-    }
-
+  /** A session token when `passwordHash` is this account's password salted with `username`. */
+  async login(username: string, passwordHash: Uint8Array): Promise<string | null> {
+    if (!await signInLinks.passwordMatches(this.storage, username, passwordHash)) return null;
     return this.#newSessionToken();
   }
 
   async createAccount(username: string, displayName: string, passwordHash: Uint8Array)
       : Promise<string | null> {
-    if (this.storage.created.get()) {
+    if (this.storage.created.get() || this.storage.linkedTo.get() !== null) {
       return null;
     }
 
@@ -718,6 +712,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * returns null instead of creating one — existing users can still sign in.
    */
   async loginOrCreateViaGatekeeper(email: string, allowCreate: boolean): Promise<string | null> {
+    if (this.storage.linkedTo.get() !== null) throw createSignInError(SIGN_IN_ERROR_CODES.identityTaken);
     if (!this.storage.created.get()) {
       if (!allowCreate) return null;
       this.storage.created.put(true);
@@ -744,6 +739,55 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /** Whether this account has a password set (false for gatekeeper sign-in accounts). */
   async hasPasswordLogin(): Promise<boolean> {
     return this.storage.passwordHashHash.get() !== null;
+  }
+
+  // --- Sign-in links (auth/sign-in-links.ts) ---
+
+  /** The account this object's name signs in to (see auth/sign-in-links.ts signInTarget()). */
+  async signInTarget(): Promise<string | null> {
+    return signInLinks.targetOf(this.storage);
+  }
+
+  async linkSignIn(accountId: string, replace: boolean): Promise<string | null> {
+    return signInLinks.linkTo(this.storage, accountId, replace);
+  }
+
+  async unlinkSignIn(): Promise<void> {
+    signInLinks.unlink(this.storage);
+  }
+
+  async addLinkedSignIn(identity: string, merged: boolean): Promise<void> {
+    signInLinks.addLinked(this.storage, identity, merged);
+  }
+
+  async removeLinkedSignIn(identity: string): Promise<void> {
+    signInLinks.removeLinked(this.storage, identity);
+  }
+
+  async verifyPassword(username: string, passwordHash: Uint8Array): Promise<boolean> {
+    return signInLinks.passwordMatches(this.storage, username, passwordHash);
+  }
+
+  async setPasswordSignIn(username: string, passwordHash: Uint8Array,
+                          options: { temporary: boolean; replace: boolean }): Promise<string | null> {
+    return signInLinks.setPassword(this.storage, username, passwordHash, options);
+  }
+
+  async getSignIns(): Promise<AccountSignIns> {
+    return signInLinks.signInsOf(this.storage);
+  }
+
+  async mergedAccountIds(): Promise<string[]> {
+    return this.storage.mergedAccounts.get();
+  }
+
+  async retireInto(primaryId: string): Promise<signInLinks.RetiredAccount> {
+    return signInLinks.retire(this.storage, primaryId);
+  }
+
+  async absorbMergedAccount(duplicateId: string, password: signInLinks.StoredPassword | null)
+      : Promise<void> {
+    signInLinks.absorb(this.storage, duplicateId, password);
   }
 
   /** Vouch for this authenticated user using the installation's registered signing identity. */
@@ -1393,6 +1437,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     let newHashHash = new Uint8Array(await crypto.subtle.digest('SHA-256', newHash));
     this.storage.passwordHashHash.put(newHashHash);
+    this.storage.passwordTemporary.put(false);
   }
 
   async whoami(): Promise<AiChatAuthorInfo> {

@@ -66,7 +66,10 @@ export const AGENT_ROOT = "AuthenticatedApi";
  * Methods an agent never calls: it is handed an already-authenticated stub, so the ways to obtain
  * or change credentials are left out of its surface, with whatever only they reach.
  */
-export const AGENT_OMIT = ["authenticate", "authenticateFromCfAccess", "createAccount", "login", "changePassword"];
+export const AGENT_OMIT = [
+  "authenticate", "authenticateFromCfAccess", "createAccount", "login", "changePassword",
+  "linkAccessToPasswordAccount", "setPasswordSignIn", "setTemporaryPassword",
+];
 
 const DTS_HEADER =
   "Generated from packages/workshop-shared/src/api.ts by packages/api-schema/scripts/generate.ts -- do not edit.\n" +
