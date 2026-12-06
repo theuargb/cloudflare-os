@@ -183,13 +183,18 @@ export interface GatekeeperAppHost extends RpcTarget, GatekeeperAppNavigation {
    */
   startTour(tour: Tour, locator: RpcStub<GatekeeperAppTourLocator>, replay?: boolean): void;
   /**
-   * Shell app only (AccountDescription.providesUi.shell), like the five methods below; any other app
+   * Shell app only (AccountDescription.providesUi.shell), like the six methods below; any other app
    * gets "Not the shell app." Learn the Workshop session status the app's chrome shows and register
    * for later changes.
    */
   subscribeWorkshop(receiver: RpcStub<GatekeeperAppWorkshopReceiver>): WorkshopStatus;
   /** Open a Workshop page over the app (chats in a side panel, the rest full page). Invalid pages throw. */
   openWorkshop(page: WorkshopPage): void;
+  /**
+   * Start a new chat with `prompt` as its first message, sent at once (chats open in the side
+   * panel); `openPrompt` only drafts it. Empty or over-long prompts throw.
+   */
+  sendPrompt(prompt: string): void;
   /** Switch the Workshop theme. Invalid modes throw. */
   setThemeMode(mode: WorkshopThemeMode): void;
   /** Sign the user out of the Workshop. */
