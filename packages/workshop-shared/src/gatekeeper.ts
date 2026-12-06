@@ -18,6 +18,7 @@
 
 import type { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
 import type { GadgetFocus, UiModule } from "./gadget-ui.js";
+import type { AppNavigation, AppProfile, AppSearchHit, AppWork } from "./app-host.js";
 
 /**
  * A pagination cursor.
@@ -35,6 +36,9 @@ export interface Cursor<T> {
 export type AvatarImage = {
   url: string;
 }
+
+/** A gatekeeper's sidebar/connector group. `order` is the group's hundred, e.g. 100, 200. */
+export type VendorGroup = { title: string; order: number };
 
 /** Describes a connected GatekeeperVendor, for display purposes. */
 export type VendorDescription = {
@@ -78,6 +82,20 @@ export type VendorDescription = {
    * management UI (see AccountDescription.singleton / .providesUi).
    */
   autoProvisionsAccount?: boolean;
+
+  /** Group shared by related gatekeepers: one sidebar section, adjacent connector cards. */
+  group?: VendorGroup;
+
+  /** Default position: `group.order` + index inside the group (e.g. 101, 110). Lower first. */
+  order?: number;
+}
+
+type Ordered = { group?: VendorGroup; order?: number };
+const rank = (value: number | undefined) => value ?? Number.MAX_SAFE_INTEGER;
+
+/** Group order, then item order; undeclared values sort last; equal keys keep input order (stable sort). */
+export function compareGatekeeperOrder(a: Ordered, b: Ordered): number {
+  return rank(a.group?.order) - rank(b.group?.order) || rank(a.order) - rank(b.order);
 }
 
 /**
@@ -295,9 +313,11 @@ export type AccountDescription = {
 
   /**
    * If set, this account has a full-page management UI (see GatekeeperUser.startAppUi). The Workshop
-   * surfaces it as a nav entry / page using this title.
+   * surfaces it as a nav entry / page using this title. `shell`: the app replaces the Workshop chrome:
+   * the Workshop shows it full-bleed and keeps only its overlays and pages (GatekeeperAppHost
+   * subscribeWorkshop and the methods after it).
    */
-  providesUi?: { title: string; icon?: AvatarImage };
+  providesUi?: { title: string; icon?: AvatarImage; shell?: true };
 }
 
 /** Describes metadata about a specific instance of a resource. Returned by Gatekeeper.describe(). */
@@ -669,13 +689,12 @@ export interface ResourceConfiguratorHost extends RpcTarget {
 }
 
 /**
- * A self-contained sandboxed UI served by a gatekeeper: complete HTML hosted in a
+ * A self-contained sandboxed UI served by a gatekeeper as complete HTML, hosted in a
  * sandbox="allow-scripts" iframe, plus an arbitrary gatekeeper-defined capability exposed to the
- * iframe over a MessagePort RPC session. Used both for the small resource-configurator form
- * (startResourceConfigurator, hosted in the connect modal) and for full-page gatekeeper management
- * apps (startAppUi, e.g. the Context Library file manager, hosted on its own Workshop page).
+ * iframe over a MessagePort RPC session. The return type of startResourceConfigurator (the small
+ * form hosted in the connect modal).
  */
-export type GatekeeperUiFrame = {
+export type ResourceConfiguratorFrame = {
   /** Complete HTML for the UI. Workshop hosts it in a sandboxed iframe. */
   iframeHtml: string;
 
@@ -693,10 +712,22 @@ export type GatekeeperUiFrame = {
 }
 
 /**
- * Legacy alias for GatekeeperUiFrame: the established return type of startResourceConfigurator,
- * referenced by every gatekeeper implementation. Kept to avoid a repo-wide rename.
+ * A full-page gatekeeper management app (startAppUi, e.g. the Context Library file manager, hosted
+ * on its own Workshop page): the capability plus either complete HTML (`srcdoc`) or a URL the
+ * gatekeeper serves itself.
  */
-export type ResourceConfiguratorFrame = GatekeeperUiFrame;
+export type GatekeeperUiFrame = {
+  ui: RpcStub<RpcTarget>;
+  /** Complete HTML of the app, hosted as the iframe's `srcdoc`. Exactly one of this and `iframeUrl` is set. */
+  iframeHtml?: string;
+  /**
+   * Same-origin path under `/gatekeeper/<vendor>/` (see isAppFrameUrl), served by the gatekeeper's
+   * own Worker. The frame stays opaque-origin (no allow-same-origin), so the document's scripts and
+   * chunks must be served with `Access-Control-Allow-Origin: *`; hashed assets cache like any page.
+   * One object type rather than a union, so the API schema generator sees `ui` as the frame's capability.
+   */
+  iframeUrl?: string;
+};
 
 /**
  * Options for GatekeeperVendor.connectAccount(). `scopes` selects the access tier (see that
@@ -984,7 +1015,7 @@ export interface GatekeeperUser extends WorkerEntrypoint {
    * there. Present when the type sets SupportedResource.creationConfigurator.
    */
   startCreationConfigurator?(resourceTypeId: string, purpose?: "create" | "save")
-      : Promise<GatekeeperUiFrame>;
+      : Promise<ResourceConfiguratorFrame>;
 
   /**
    * Save `file`, of the MIME type `contentType`, as a resource of the type `resourceTypeId` in
@@ -1088,6 +1119,33 @@ export interface GatekeeperUser extends WorkerEntrypoint {
    * the tickets its UI receives from the Workshop user picker (GatekeeperUserSelection).
    */
   startAppUi?(context: AppUiContext): Promise<GatekeeperUiFrame>;
+
+  /**
+   * Search records in the account's management app. The account filters results by the actor's
+   * current access. Accounts without the method contribute no results.
+   */
+  searchApp?(context: ActorContext, request: { query: string; limit: number }): Promise<AppSearchHit[]>;
+
+  /**
+   * Launcher actions of the account's management UI (⌘K, typed by `menu`).
+   * Called on demand, not declared in describe(), because the stored description is not refreshed
+   * on redeploy. The account filters by the actor's access. Accounts without the method contribute
+   * nothing.
+   */
+  getAppNavigation?(context: ActorContext): Promise<AppNavigation>;
+
+  /**
+   * The actor's work queues for the Workshop home screen and the launcher: what waits for them in the
+   * app, with open counts. Called only on accounts whose description sets `providesUi`; accounts
+   * without the method contribute nothing.
+   */
+  getWork?(context: ActorContext): Promise<AppWork>;
+
+  /**
+   * Cards about the actor for the Workshop profile page (e.g. their access in the app). Called only
+   * on accounts whose description sets `providesUi`; accounts without the method contribute nothing.
+   */
+  getAppProfile?(context: ActorContext): Promise<AppProfile>;
 
   // TODO:
   // - Query whether account has scope to access a particular URL.
