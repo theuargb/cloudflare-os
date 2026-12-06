@@ -13,7 +13,8 @@ export type AsksOverseer = {
   subscribeToActions(subscriber: ActionsSubscriber & RpcTarget): Promise<Disposable>
   listActions(options?: { beforeId?: number; filter?: 'pending' }): Promise<ActionHistoryPage>
   listChats(options?: ChatListOptions): Promise<Pick<AiChatMetadata, 'id' | 'spawnerName' | 'spawnedByGadgetId'>[]>
-  approveAction(id: number): Promise<void>
+  /** Resolves to how the approved action went; asks only need it settled. */
+  approveAction(id: number): Promise<unknown>
   rejectAction(id: number): Promise<void>
   setAutoApprovedActionKind(gatekeeperId: number, actionKind: ActionKind): Promise<void>
   removeAutoApprovedActionKind(gatekeeperId: number, tag: string): Promise<void>

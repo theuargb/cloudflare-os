@@ -110,7 +110,8 @@ export type ActionItem = Row & {
   description: string
   resource?: ResourceLink
   fields: ActionField[]
-  state: 'pending' | 'approved' | 'denied'
+  /** `failed`: approved, but applying it failed (the agent was told). */
+  state: 'pending' | 'approved' | 'denied' | 'failed'
   /** Who decided it, e.g. "Approved by Ada". */
   resolution?: string
   /** Part of what the action will send is not in its description. */
@@ -385,6 +386,7 @@ type ActionLog = ActionLogEntry & { type: 'action' }
 
 const resolutionOf = ({ state, autoApproved, resolvedBy }: ActionLog): string | undefined => {
   if (state === 'pending') return undefined
+  if (state === 'failed') return `Failed${resolvedBy ? ` (approved by ${resolvedBy.name})` : ''}`
   if (autoApproved) return `Auto-approved${resolvedBy ? ` (${resolvedBy.name}’s rule)` : ''}`
   return `${state === 'approved' ? 'Approved' : 'Denied'}${resolvedBy ? ` by ${resolvedBy.name}` : ''}`
 }
