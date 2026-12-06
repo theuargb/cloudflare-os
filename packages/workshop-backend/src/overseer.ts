@@ -67,6 +67,7 @@ import {
   type AiGatewayLogRoute,
 } from "./ai-gateway";
 import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+import { CHAT_FILES_BINDING_NAME } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -140,6 +141,7 @@ import {
   isAllowedChatAttachmentImageMimeType,
   validateChatAttachmentUpload,
 } from "./chat-attachment-validation";
+import { makeChatAttachmentHandle, parseChatAttachmentHandle } from "./chat-attachment-content";
 import { renderGadgetInBrowser } from "./browser-export";
 import { buildUiBundle } from "./ui-bundle";
 import {
@@ -659,6 +661,19 @@ const CHAT_ATTACHMENT_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 function validateChatAttachmentId(id: string): string {
   if (!CHAT_ATTACHMENT_ID_REGEX.test(id)) throw new Error("Invalid chat attachment ID.");
   return id;
+}
+
+// The `ChatAttachmentRef` for attachment `id` committed to a message of `chatId`, or undefined.
+// Scans the chat's messages the same way `ChatAttachmentsSession.list()` does.
+function findChatAttachmentRef(
+    impl: {storage: OverseerStorage}, chatId: number, id: string): ChatAttachmentRef | undefined {
+  for (let message of impl.storage.chats.list({prefix: `${keyString(chatId)}.`})) {
+    if (message.type !== "message") continue;
+    for (let attachment of message.attachments ?? []) {
+      if (attachment.id === id) return attachment;
+    }
+  }
+  return undefined;
 }
 
 // Sentinel gatekeeperId used on ActionRecords that originated from built-in agent tools
@@ -4126,6 +4141,7 @@ class OverseerImpl implements AgentHooks {
     // Before the chat's bindings, so a chat binding named GIT shadows it -- matching
     // describeBinding (see describeBinding in agent.ts).
     env[GIT_BINDING_NAME] = this.makeBindingLoopback({type: "git"}, caller);
+    env[CHAT_FILES_BINDING_NAME] = this.makeBindingLoopback({type: "attachments"}, caller);
 
     for (let [name, entry] of Object.entries(bindings)) {
       try {
@@ -6896,6 +6912,12 @@ class OverseerImpl implements AgentHooks {
       case "git":
         return Promise.resolve(new GitImpl(this, () => this.#gitAuthorFor(caller)));
 
+      case "attachments":
+        if (caller.from !== "agent") {
+          throw new Error("Chat attachments are only available to the agent's executeCode.");
+        }
+        return Promise.resolve(new ChatAttachmentsSession(this, caller.chatId));
+
       default:
         target satisfies never;
         throw new TypeError("Unknown binding target type.");
@@ -7069,6 +7091,28 @@ class OverseerImpl implements AgentHooks {
         }
       }
     });
+  }
+
+  // The handle by which a module streams a committed chat attachment (any size) from the
+  // `ChatAttachmentContent` entrypoint. It names this Overseer, since the entrypoint is
+  // stateless; opening it re-checks that the attachment is still committed to the chat, so a
+  // handle for a deleted attachment opens nothing.
+  mintChatAttachmentHandle(chatId: number, id: string): string {
+    return makeChatAttachmentHandle({overseerId: this.ctx.id.toString(), chatId, fileId: id});
+  }
+
+  // Stream the attachment a handle from `mintChatAttachmentHandle()` names: its Git blob, or for
+  // an attachment that predates blobs, its stored bytes.
+  async openChatAttachment(handle: string):
+      Promise<{ size: number; mime: string; stream: ReadableStream<Uint8Array> }> {
+    let {chatId, fileId} = parseChatAttachmentHandle(handle);
+    let ref = findChatAttachmentRef(this, chatId, fileId);
+    if (!ref) throw new Error("Chat attachment not found.");
+    if (ref.oid !== undefined) {
+      return {size: ref.size, mime: ref.mimeType, stream: blobByteStream(await this.openBlob(ref.oid))};
+    }
+    let bytes = await this.getChatAttachmentData(chatId, fileId);
+    return {size: bytes.byteLength, mime: ref.mimeType, stream: new Blob([bytes]).stream()};
   }
 
   async getChatAttachmentData(chatId: number, id: string): Promise<Uint8Array> {
@@ -13034,6 +13078,16 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
+   * Stream a chat attachment, for the `ChatAttachmentContent` entrypoint. The handle is a
+   * capability from `env.CHAT_FILES.list()`, and opens only an attachment still committed to
+   * the chat it names.
+   */
+  async openChatAttachment(handle: string):
+      Promise<{ size: number; mime: string; stream: ReadableStream<Uint8Array> }> {
+    return await this.impl.openChatAttachment(handle);
+  }
+
+  /**
    * `notifyClosed` should be invoked when the return `Overseer` stub is disposed, which is used
    * by AuthenticatedApiImpl.#openWorkspaceInternal() to detect Durable Object disconnects.
    */
@@ -13568,7 +13622,49 @@ type BindingLoopbackTarget = {
   // A gadget binding's `exports` in the agent's executeCode env (see exports-session.ts).
   type: "exports";
   id: WorkpieceId;
+} | {
+  // The `env.CHAT_FILES` binding of an agent's executeCode environment.
+  type: "attachments";
 };
+
+/** Chat attachments available to the agent's current executeCode environment. */
+@validateRpc()
+class ChatAttachmentsSession extends NativeRpcTarget {
+  constructor(private overseer: OverseerImpl, private chatId: number) {
+    super();
+  }
+
+  async list(): Promise<Array<{ id: string; name: string | null; mime: string; size: number; handle: string }>> {
+    let result: Array<{ id: string; name: string | null; mime: string; size: number; handle: string }> = [];
+    let ids = new Set<string>();
+    for (let message of this.overseer.storage.chats.list({prefix: `${keyString(this.chatId)}.`})) {
+      if (message.type !== "message") continue;
+      for (let attachment of message.attachments ?? []) {
+        if (ids.has(attachment.id)) continue;
+        ids.add(attachment.id);
+        result.push({
+          id: attachment.id,
+          name: attachment.name ?? null,
+          mime: attachment.mimeType,
+          size: attachment.size,
+          handle: this.overseer.mintChatAttachmentHandle(this.chatId, attachment.id),
+        });
+      }
+    }
+    return result;
+  }
+
+  async get(id: string): Promise<{ id: string; name: string | null; mime: string; bytes: Uint8Array }> {
+    let attachment = findChatAttachmentRef(this.overseer, this.chatId, id);
+    if (!attachment) throw new Error("attachment not found in this chat");
+    if (attachment.size > MAX_WHOLE_ATTACHMENT_READ_BYTES) {
+      throw new Error("This attachment is larger than 16 MiB; pass its env.CHAT_FILES.list() " +
+          "entry (with its handle) to a module instead of reading it whole.");
+    }
+    let entry = {id, name: attachment.name ?? null, mime: attachment.mimeType};
+    return {...entry, bytes: await this.overseer.getChatAttachmentData(this.chatId, id)};
+  }
+}
 
 /**
  * Horrible hack: At present the `env` of a dynamic isolate can contain ServiceStubs but cannot
