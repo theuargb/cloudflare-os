@@ -49,7 +49,7 @@ function HomePage() {
   return <HomePageContent prompt={Route.useSearch().prompt} />;
 }
 
-export function HomePageContent({ prompt }: HomeSearch) {
+export function HomePageContent({ prompt, send }: { prompt?: string; send?: true }) {
   useDocumentTitle("Home");
 
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi();
@@ -67,11 +67,19 @@ export function HomePageContent({ prompt }: HomeSearch) {
   // Bumped each time a task suggestion is picked; the composer re-seeds its text off the nonce.
   const [seed, setSeed] = useState<{ text: string; nonce: number } | null>(null);
 
+  // The prompt a page or app passed: sent at once with `send`, otherwise seeded into the composer.
+  const [pending, setPending] = useState<string | null>(null);
+  const sentRef = useRef<string | null>(null);
   useEffect(() => {
     if (!prompt) return;
-    setSeed((previous) => ({ text: prompt, nonce: (previous?.nonce ?? 0) + 1 }));
+    if (send) {
+      sentRef.current = null;
+      setPending(prompt);
+    } else {
+      setSeed((previous) => ({ text: prompt, nonce: (previous?.nonce ?? 0) + 1 }));
+    }
     navigate({ to: ".", search: {}, replace: true });
-  }, [navigate, prompt]);
+  }, [navigate, prompt, send]);
 
   useEffect(() => {
     let cancelled = false;
@@ -158,6 +166,18 @@ export function HomePageContent({ prompt }: HomeSearch) {
     },
     [ensureProvisionalGadget, navigate, toasts],
   );
+
+  // A `send` prompt (shell app `sendPrompt`) goes out as the first message once the models are
+  // known; the ref keeps StrictMode's double effect from sending it twice. A failed send lands in
+  // the composer, so the text is never lost.
+  useEffect(() => {
+    if (!pending || modelsLoading || sentRef.current === pending) return;
+    sentRef.current = pending;
+    setPending(null);
+    handleSend(pending, selectedModel, {}).catch(() =>
+      setSeed((previous) => ({ text: pending, nonce: (previous?.nonce ?? 0) + 1 })),
+    );
+  }, [pending, modelsLoading, selectedModel, handleSend]);
 
   const getOverseer = useCallback((): RpcStub<Overseer> => {
     ensureProvisionalGadget();
