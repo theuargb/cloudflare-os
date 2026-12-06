@@ -8,6 +8,8 @@ import { vitestTask } from '@gadgets/scripts/vitest-task'
 import { assetsBuildId } from '@gadgets/scripts/assets-build-id'
 import { pdfjsAssets } from './vite-pdfjs-assets'
 import { fontPreload } from './vite-font-preload'
+import { workshopUiLocale } from '@gadgets/ui-locale/vite'
+import { fileURLToPath } from 'node:url'
 
 // `dist/` is this package's own build output, excluded from the inputs of the bundle and test
 // tasks: vp declines to cache a task that reads a path it also wrote. Package-relative rather than
@@ -78,6 +80,9 @@ export default defineConfig(({ mode }) => {
     // no such property, but the excess-property check doesn't reach spreads.
     ...runConfig,
     plugins: [
+      ...(env.VITE_UI_LOCALES
+        ? [workshopUiLocale(env.VITE_UI_LOCALES.split(','), fileURLToPath(new URL('./src/uiLocale.ts', import.meta.url)))]
+        : []),
       TanStackRouterVite({ target: 'react', autoCodeSplitting: true }),
       react(),
       tailwindcss(),
