@@ -41,6 +41,7 @@ const KEY_PLACEHOLDER: Record<AiModelProvider, string> = {
   cloudflare: 'API token',
   ollama: 'Optional',
   'cloudflare-auto-router': '',
+  semantyka: 'Ключ API Семантики',
 }
 
 const KEY_HINT: Partial<Record<AiModelProvider, string>> = {
