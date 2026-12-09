@@ -8065,7 +8065,9 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Leaves a pending action pending after an apply, clearing its reconciliation mark
-  // (ActionRecord.applying), and records why it failed to apply, if it did.
+  // (ActionRecord.applying), and records why it failed to apply, if it did. An agent's awaited
+  // action that failed goes back to the agent: its turn resumes with the error (see
+  // #decisionWait), while the action stays pending for a retry or a rejection.
   #settlePending(id: number, applyError?: ApplyError): void {
     let record = this.storage.actions.get(id);
     if (record?.type !== "action" || record.state !== "pending") return;
@@ -8075,6 +8077,9 @@ class OverseerImpl implements AgentHooks {
       record.appliedAt = new Date();
     }
     this.storage.actions.put(record);
+    if (applyError && record.caller.from === "agent" && record.description.awaitDecision) {
+      this.resumeAgentAfterDecision(record.caller.chatId, id);
+    }
   }
 
   // Traces an approval step for an action an agent turn submitted.
@@ -13264,6 +13269,7 @@ class OverseerImpl implements AgentHooks {
     let requestIds: string[] = [];
     let connections = false;
     let titles: string[] = [];
+    let failures: {title: string, applyError: ApplyError}[] = [];
     let pending = false;
     let denied = false;
     let steered = false;
@@ -13291,14 +13297,21 @@ class OverseerImpl implements AgentHooks {
         if (record?.type === "action" && record.caller.from === "agent" &&
             record.description.awaitDecision) {
           actionIds.push(record.id);
-          titles.push(record.description.title);
-          pending ||= record.state === "pending";
+          // A pending action whose last apply failed is answered: the agent takes the error.
+          let failed = record.state === "pending" ? record.applyError : undefined;
+          if (failed) {
+            failures.push({title: record.description.title, applyError: failed});
+          } else {
+            titles.push(record.description.title);
+          }
+          pending ||= record.state === "pending" && !failed;
           denied ||= record.state === "rejected";
         }
       }
     }
     return agent && (actionIds.length || requestIds.length)
-        ? {agent, actionIds, requestIds, connections, titles: titles.toReversed(), pending, denied, request}
+        ? {agent, actionIds, requestIds, connections, titles: titles.toReversed(),
+           failures: failures.toReversed(), pending, denied, request}
         : undefined;
   }
 
@@ -13345,8 +13358,20 @@ class OverseerImpl implements AgentHooks {
       staysStopped();
       return;
     }
-    let text = wait.titles.length
-        ? `The changes you submitted have been approved and applied: ${wait.titles.map(t => `"${t}"`).join(", ")}. Reads now reflect them.`
+    let notes: string[] = [];
+    if (wait.titles.length) {
+      notes.push(`The changes you submitted have been approved and applied: ${wait.titles.map(t => `"${t}"`).join(", ")}. Reads now reflect them.`);
+    }
+    for (let {title, applyError} of wait.failures) {
+      notes.push(applyError.outcomeUnknown
+          ? `"${title}" was approved, but it is unknown whether applying it took effect: ${applyError.message}`
+          : `"${title}" was approved, but applying it failed, so nothing changed. The error: ${applyError.message}`);
+    }
+    if (wait.failures.length) {
+      notes.push("It stays pending: the user can retry or reject it. Tell the user what failed and why. If the cause can be fixed, submit a corrected change.");
+    }
+    let text = notes.length
+        ? notes.join("\n\n")
         : wait.connections
             ? "The requested connections have been accepted. Continue using the connected resources."
             : "The web fetches you requested have been approved. Fetch those URLs now.";
