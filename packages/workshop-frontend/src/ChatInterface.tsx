@@ -5515,11 +5515,12 @@ function ChatInterface({
       return (
         <div className="group/work max-w-[860px] text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle">
           <div className="rounded-2xl border border-kumo-brand/40 bg-kumo-brand/10 px-4 py-3">
-            <div className="flex items-start gap-3">
+            {/* Wraps: in a narrow chat panel the controls move below the details instead of squeezing them to nothing. */}
+            <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
               <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-kumo-tint text-kumo-brand" aria-hidden="true">
                 <ShieldCheck size={20} weight="fill" />
               </span>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-[12rem] flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="min-w-0 truncate font-medium text-kumo-default">
                     {log.description.title}
@@ -5527,17 +5528,17 @@ function ChatInterface({
                   {resourceMeta}
                 </div>
                 {restricted && <RestrictedApprovalNotice id={noticeId} className="mt-2" />}
-                <div id={requestId} className={`chat-panel mt-1 pr-1 text-[13px] leading-[18px] text-kumo-subtle ${restricted ? "" : "max-h-[200px] overflow-y-auto"} ${styles.markdownContent}`}>
+                <div id={requestId} className={`chat-panel mt-1 pr-1 text-[13px] leading-[18px] text-kumo-subtle ${restricted ? "" : "max-h-[min(200px,25vh)] overflow-y-auto"} ${styles.markdownContent}`}>
                   <MarkdownMessage message={log.description.description} />
                 </div>
                 {hasFields && (
-                  <div id={fieldsId} className={`chat-panel mt-2 pr-1 ${restricted ? "" : "max-h-[360px] overflow-y-auto"}`}>
+                  <div id={fieldsId} className={`chat-panel mt-2 pr-1 ${restricted ? "" : "max-h-[min(360px,35vh)] overflow-y-auto"}`}>
                     <ActionFields fields={entryFields(log)} uncapped={restricted} />
                   </div>
                 )}
                 {incomplete && <IncompleteDescriptionNotice id={incompleteId} className="mt-2" />}
               </div>
-              <div className="ml-3 flex flex-shrink-0 items-center gap-1 self-center">
+              <div className="ml-auto flex flex-shrink-0 items-center gap-1 self-end">
                 {actionControls}
               </div>
             </div>
