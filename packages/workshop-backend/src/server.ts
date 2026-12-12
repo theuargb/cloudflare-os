@@ -1234,7 +1234,21 @@ type ExtendedRpcSessionOptions = RpcSessionOptions & {
 async function newWorkersRpcResponse(
     request: Request, localMain: any, options?: ExtendedRpcSessionOptions) {
   if (request.method === "POST") {
-    let response = await newHttpBatchRpcResponse(request, localMain, options);
+    let response: Response;
+    try {
+      response = await newHttpBatchRpcResponse(request, localMain, options);
+    } catch (e) {
+      // Capnweb rejects a body that is not an RPC message (e.g. a GraphQL introspection probe).
+      // That is a client error, not a Worker failure: answer 400 without echoing the body.
+      if (e instanceof Error && e.message.startsWith("bad RPC message")) {
+        logger.warn("rejected a malformed RPC request", { event: "rpc.malformed" });
+        return Response.json({ error: "Bad request: not a valid RPC message." }, {
+          status: 400,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      }
+      throw e;
+    }
     // Since we're exposing the same API over WebSocket, too, and WebSocket always allows
     // cross-origin requests, the API necessarily must be safe for cross-origin use (e.g. because
     // it uses in-band authorization, as recommended in the readme). So, we might as well allow
