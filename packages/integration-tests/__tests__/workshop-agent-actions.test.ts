@@ -311,8 +311,9 @@ it.concurrent("approving an older turn's held write leaves a newer finished turn
 });
 
 it.concurrent.each(["retry", "reject"] as const)(
-    "a failed apply stays pending until the user chooses %s", async choice => {
-  const model = models.script([writeValues(9), { text: "The retried value is applied." }]);
+    "a failed apply resumes the agent with the error and stays pending until the user chooses %s",
+    async choice => {
+  const model = models.script([writeValues(9), { text: "The write failed." }]);
   await using session = await openSession(model, `agentfail${choice}`);
   const label = labelOf(session);
 
@@ -321,19 +322,22 @@ it.concurrent.each(["retry", "reject"] as const)(
   await failNextApply(label, "Test apply failed");
   await withOwnerWorkspace(harness.url, session.username, async ws => {
     await expect(ws.approveAction(action.id)).rejects.toThrow("Test apply failed");
-    await expectIdle(ws);
+    await waitForResumedTurn(ws, model);
   });
   expect(await actionStatus(session, action.id)).toEqual({ state: "pending" });
   expect(await actionState(label)).toEqual({ pending: [{ id: 1, value: 9 }], applyCount: 0 });
-  expect(model.requests).toHaveLength(1);
+  expect(model.requests).toHaveLength(2);
+  expect(JSON.stringify(model.requests[1])).toContain("Test apply failed");
 
+  // The failure was the turn's answer, so neither choice resumes it again.
   if (choice === "retry") {
-    const resumed = await session.approveActionsAndWait([action.id]);
-    expect(resumed.outcome).toEqual({ status: "completed" });
+    await withOwnerWorkspace(harness.url, session.username, async ws => {
+      await ws.approveAction(action.id);
+      await expectIdle(ws);
+    });
     expect(await actionState(label)).toEqual({ pending: [], value: 9, applyCount: 1 });
     expect(await actionStatus(session, action.id)).toMatchObject(decidedBy(session, "approved"));
     expect(model.requests).toHaveLength(2);
-    expect(agentSaid(resumed.history, "The retried value is applied.")).toBe(1);
   } else {
     await withOwnerWorkspace(harness.url, session.username, async ws => {
       await ws.rejectAction(action.id);
@@ -341,8 +345,7 @@ it.concurrent.each(["retry", "reject"] as const)(
     });
     expect(await actionState(label)).toEqual({ pending: [], applyCount: 0 });
     expect(await actionStatus(session, action.id)).toMatchObject(decidedBy(session, "rejected"));
-    expect(model.requests).toHaveLength(1);
-    expect(model.remainingSteps()).toBe(1);
+    expect(model.requests).toHaveLength(2);
   }
 });
 
