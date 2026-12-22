@@ -26,6 +26,7 @@ import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeC
   isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
   type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, findResourceType, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
+import type { ActorContext } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
   RpcTarget as NativeRpcTarget, restore,
@@ -903,6 +904,7 @@ function actionRecordToLog(record: ActionRecord): ActionLogEntry {
           ...record.description, autoApprovable: record.description.autoApprovable === true,
         },
         resolvedBy: record.resolvedBy,
+        requestedBy: record.requestedBy,
         autoApproved: record.autoApproved,
         applyError: record.applyError,
         creation: record.action === "create" || undefined,
@@ -7778,11 +7780,18 @@ class OverseerImpl implements AgentHooks {
     for (let {record, resolvedBy, autoApproved, eligible} of items) {
       if (eligible?.() === false) return;
       try {
+        // A queued request can outlive the session that created it. Re-resolve the requesting
+        // user's identity and workspace membership at application time so revoked actors cannot
+        // retain authority through an old pending action. The approver remains a separate audit
+        // principal.
+        let actorContext = record.requestedActorUserId
+            ? await this.getActionContextForUser(record.requestedActorUserId)
+            : undefined;
         // The apply-time cache stub is scoped to the gatekeeper AND to this action (approval can
         // happen long after the session that queued it, so the queue-time stub is gone) -- the
         // binding that makes buildPack() serve exactly this action's pending-push closure.
         await gatekeeper.applyAction(record.action as number,
-            new GitCacheImpl(this.gitCache, gatekeeperId, record.id));
+            new GitCacheImpl(this.gitCache, gatekeeperId, record.id), actorContext);
       } catch (error) {
         this.#settlePending(record.id,
             {message: this.#withEarlierBranchHint(record, stringifyError(error)), retryable: true});
@@ -9245,6 +9254,44 @@ class OverseerImpl implements AgentHooks {
     this.#associateAction(caller, actionId);
   }
 
+  /**
+   * Resolve a live agent's initiating user from Workshop-owned active-turn state, or undefined
+   * once the turn has ended.
+   */
+  async getAgentActionContext(chatId: number): Promise<ActorContext | undefined> {
+    let active = this.storage.activeAgents.get(chatId);
+    return active ? this.getActionContextForUser(active.initiatorUserId) : undefined;
+  }
+
+  /**
+   * The workspace owner's actor context for a gadget calling the owner's ambient singleton
+   * `gatekeeperId`; undefined for any other gatekeeper.
+   */
+  async getGadgetActorContext(gatekeeperId: number): Promise<ActorContext | undefined> {
+    let record = this.storage.gatekeepers.get(gatekeeperId);
+    if (record?.creationSpec?.type !== "ambient" || this.ownerId === undefined) return undefined;
+    return this.getActionContextForUser(this.ownerId);
+  }
+
+  async getActionContextForUser(userIdString: string): Promise<ActorContext> {
+    let userId = this.users.idFromString(userIdString);
+    let profile = await retryOnDoReset(() => this.users.get(userId).whoamiIfExists(), this.logger);
+    if (!profile || profile.type !== "user" || !profile.id) {
+      throw new Error("The initiating agent has no verifiable authenticated actor.");
+    }
+    let owner = this.ownerId !== undefined && userId.toString() === this.ownerId;
+    let role = owner ? "build" : (await this.getSharingManager()).getEffectiveAccess(profile.id)?.role;
+    if (!role) throw new Error("The initiating actor no longer has access to this workspace.");
+    return {
+      actorId: profile.id,
+      actor: { displayName: profile.name },
+      // `idFromString()` does not retain the Durable Object ID's original name, so use the
+      // authenticated profile's canonical ID (whoami above), which is the username checked by
+      // AuthenticatedApi.#isAdmin().
+      isAdmin: isDeploymentAdmin(this.env, profile.id),
+    };
+  }
+
   /** The stored grants that are live (isAdminGrantLive()), the owner's one and the admins',
    * newest first: the owner's alone with `ownerOnly`, which a view opened for a feedback report
    * reads under and lists (AdminWorkspaceInspectOptions.forFeedbackReport). Synchronous, and it
@@ -9334,6 +9381,15 @@ class OverseerImpl implements AgentHooks {
     // An in-flight facet RPC can outlive removeGatekeeper, and a pending action on a removed
     // connection could never be approved or rejected (both dereference the facet).
     let gatekeeper = this.storage.gatekeepers.get(gatekeeperId);
+    // Attribute the action to its initiator when one is verifiable, resolved before allocating an
+    // action id or persisting anything. An agent's comes from the active turn and current
+    // workspace membership, never from the RPC input; a user capability's is the authenticated
+    // User DO ID the API minted it with. Without either (an agent's code after its turn ended,
+    // gadget and hook sessions) the action is queued unattributed.
+    let initiatorUserId = caller.from === "agent"
+        ? this.storage.activeAgents.get(caller.chatId)?.initiatorUserId
+        : caller.from === "user" ? caller.userId : undefined;
+    let requester = initiatorUserId ? await this.getActionContextForUser(initiatorUserId) : undefined;
     if (!gatekeeper) {
       throw new Error(
           "This action was blocked because the connection it was submitted through has been " +
@@ -9388,6 +9444,8 @@ class OverseerImpl implements AgentHooks {
           this.#usedByCollaborator(caller.gadgetId ?? this.defaultGadgetId)
           ? {heldForReview: this.#ruleFor(gatekeeperId, description) ? "unlessRule" : true} as const
           : {}),
+      requestedBy: requester ? { type: "user", id: requester.actorId, name: requester.actor.displayName } : undefined,
+      requestedActorUserId: initiatorUserId,
     };
 
     // The marking walk stamps the verified push closure "pending push" -- the read grant that
@@ -19668,8 +19726,9 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   // #hasCollaboratorSession; omitted for the owner's and for internal construction. Sessions it
   // opens count too (see openGatekeeperSession). `actorUserId` (hex user DO ID of the client
   // holding this capability) names who removes the connection (for analytics and as the rejecter
-  // of actions still queued on it) and gates `getCreatedAccountId()`, which returns the creating
-  // account ID only to the creator.
+  // of actions still queued on it), is the authenticated initiator of actions submitted through
+  // its sessions, and gates `getCreatedAccountId()`, which returns the creating account ID only to
+  // the creator.
   #leaveSession?: () => void;
 
   constructor(private impl: OverseerImpl, private id: number,
@@ -19744,8 +19803,8 @@ class GatekeeperClientImpl<Session extends RpcCompatible<Session>>
   }
 
   async openSession(): Promise<RpcStub<Session>> {
-    return this.impl.openGatekeeperSession(this.id, this.facet, {from: "user"}, undefined,
-        this.joinedAs);
+    return this.impl.openGatekeeperSession(this.id, this.facet,
+        {from: "user", userId: this.actorUserId}, undefined, this.joinedAs);
   }
 
   // The gatekeeper's code is the same in every chat.
@@ -19923,6 +19982,16 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
         this.gatekeeperId, description, this.caller, this.executionId, this.hookId);
   }
 
+  async getAgentActionContext(): Promise<ActorContext | undefined> {
+    if (this.hookId !== undefined || this.caller.from !== "agent") return undefined;
+    return this.impl.getAgentActionContext(this.caller.chatId);
+  }
+
+  async getGadgetActorContext(): Promise<ActorContext | undefined> {
+    if (this.hookId !== undefined || this.caller.from !== "gadget") return undefined;
+    return this.impl.getGadgetActorContext(this.gatekeeperId);
+  }
+
   async getGitCache(): Promise<GitCache> {
     return new GitCacheImpl(this.impl.gitCache, this.gatekeeperId, undefined,
         this.impl.pushVisibleTo(this.gatekeeperId, branchOf(this.caller)));
@@ -19935,7 +20004,7 @@ class ApprovalQueueImpl extends RpcTarget implements ApprovalQueue {
     await this.impl.beforeSubmission(this.gatekeeperId, !this.#adoptionChecked);
     this.#adoptionChecked = true;
     if (this.hookId !== undefined) requireLiveHook(this.impl, this.hookId);
-    return this.impl.submitAction(this.gatekeeperId, action, description, this.caller);
+    await this.impl.submitAction(this.gatekeeperId, action, description, this.caller);
   }
 
   // Answers from the pending actions: the apply or rejection that decided any other named it to
