@@ -37,7 +37,7 @@ export type GadgetBinding = Omit<GadgetBindingInfo, 'kind'> & {
   /** Which of the user's models a model is (`listModels()`), to name it as they know it and to change it. */
   modelId?: string
   /** Whether an AI model binding is a language or decision model (from its creation spec). */
-  modelKind?: ModelKind
+  modelKind?: Exclude<ModelKind, 'extraction'>
   /** Current configuration of an agent spawner, for editing it in place. */
   agentConfig?: { displayName: string; modelId: string | null; env: AgentSpawnerEnvEntry[] }
 }
@@ -137,7 +137,7 @@ export const describeBinding = (
         ...binding,
         kind: 'model',
         ...(spec?.type === 'aiModel'
-          ? { model: spec.modelName, modelId: spec.modelId, modelKind: modelKind(spec.provider, spec.modelName) }
+          ? { model: spec.modelName, modelId: spec.modelId, modelKind: modelKind(spec.provider, spec.modelName) === 'decision' ? 'decision' : 'language' }
           : {}),
       }
     case 'ambient':
@@ -172,7 +172,7 @@ export const bindingNameProblem = (name: string, taken: readonly string[]): stri
  * suggests for its kind (`describe().suggestedBindingName`), so that code written for one reads
  * the same in every gadget.
  */
-export const MODEL_BINDING_NAMES: Record<ModelKind, string> = { language: 'LLM', decision: 'DECISION_MODEL' }
+export const MODEL_BINDING_NAMES: Record<Exclude<ModelKind, 'extraction'>, string> = { language: 'LLM', decision: 'DECISION_MODEL' }
 
 /** `name`, or the first of `NAME_2`, `NAME_3`… the gadget has nothing by (`taken`). */
 export const freeBindingName = (name: string, taken: readonly string[]) => {

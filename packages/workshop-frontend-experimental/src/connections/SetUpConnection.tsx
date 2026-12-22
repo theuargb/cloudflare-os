@@ -32,7 +32,7 @@ export type ConnectionRequest = {
   /** Which one, as far as the agent could tell, to fill the service's form in with. */
   resourceUrl?: string
   /** The kind of model asked for, where it is one of the user's models. */
-  modelKind?: ModelKind
+  modelKind?: Exclude<ModelKind, 'extraction'>
 }
 
 export type SetUpConnectionProps = {
