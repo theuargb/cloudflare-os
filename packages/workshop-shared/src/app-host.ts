@@ -241,7 +241,10 @@ export type WorkshopStatus = {
   userName: string;
   /** Deployment admin: the chrome offers the Workshop's administration page. */
   isAdmin: boolean;
-  siteName: string;
+  /** The site name the admin set: "" = none set (no default is substituted), null = not loaded yet. */
+  siteName: string | null;
+  /** Same-origin URL of the deployment logo; absent = none set or not loaded yet. */
+  siteLogoUrl?: string;
   /** The deployment announcement ("" = none). */
   notice: string;
   /** Unread chat messages across the user's workspaces. */
