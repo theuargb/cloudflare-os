@@ -242,7 +242,7 @@ async function renderPendingCard(log: ActionLogEntry, props: { restricted?: bool
   chat.emitMessage({ ...actionMessage, actionLog: log } as AiChatMessage)
 }
 
-const clampedDescription = () => document.querySelector('[class*="max-h-[200px]"]')
+const clampedDescription = () => document.querySelector('[class*="max-h-[min(200px,25vh)]"]')
 
 /**
  * Opens a disclosure by the text on its button.
