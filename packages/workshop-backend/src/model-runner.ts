@@ -12,19 +12,13 @@ import { getAiGatewayConfig, getGatewayModels, type AiGatewayConfig, type Gatewa
 import { getModel, type ModelHandle, type ModelStreamOptions } from "./ai-models.js";
 import { decodeJevResponse } from "./jev-response.js";
 import { decodeExtractionResponse } from "./extraction-response.js";
+import { aiError, codedFailure, providerFailure, type AiRequest } from "./model-runner-errors.js";
 import { createWorkshopLogger } from "./observability";
 
 const logger = createWorkshopLogger("workshop.model-runner");
 
 /** Attribution for the model handles built only to read a model's capabilities. */
 const LIST_INITIATOR: AiChatAuthorInfo = { type: "agent", id: "model-runner", name: "Model runner" };
-
-type AiErrorCode = "AI_UNAVAILABLE" | "AI_LIMIT" | "AI_INPUT_REJECTED";
-
-/** An error carrying the stable `.code` that ModelRunner callers branch on. */
-function aiError(code: AiErrorCode, message: string): Error {
-  return Object.assign(new Error(message), { code });
-}
 
 /** Private service binding for Platform Foundation's bounded, deployment-configured AI requests. */
 @validateRpc()
@@ -117,8 +111,7 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
           ? await binding.run(req.modelId, input, { gateway: { id: models.gateway.gateway, metadata } })
           : await runWorkersAiOverHttps(models.gateway, req.modelId, input, metadata);
     } catch (error) {
-      if (error instanceof Error && "code" in error) throw error;
-      throw aiError("AI_UNAVAILABLE", "The AI decision request failed.");
+      throw codedFailure({ operation: "decide", modelId: req.modelId }, error);
     }
     return decodeJevResponse(raw, req.questions);
   }
@@ -156,8 +149,7 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
           ? await binding.run(req.modelId, input, { gateway: { id: models.gateway.gateway, metadata } })
           : await runWorkersAiOverHttps(models.gateway, req.modelId, input, metadata);
     } catch (error) {
-      if (error instanceof Error && "code" in error) throw error;
-      throw aiError("AI_UNAVAILABLE", "The AI extraction request failed.");
+      throw codedFailure({ operation: "extract", modelId: req.modelId }, error);
     }
     return decodeExtractionResponse(raw, req.fields);
   }
@@ -185,10 +177,9 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
       result = await binding.toMarkdown(
         { name: req.name, blob: new Blob([req.bytes], { type: req.mime }) }, options);
     } catch (error) {
-      if (error instanceof Error && "code" in error) throw error;
-      throw aiError("AI_UNAVAILABLE", "Markdown conversion failed.");
+      throw codedFailure({ operation: "toMarkdown" }, error);
     }
-    if (result.format === "error") throw aiError("AI_UNAVAILABLE", "Markdown conversion failed.");
+    if (result.format === "error") throw providerFailure({ operation: "toMarkdown" }, result.error);
     return { markdown: result.data };
   }
 
@@ -202,7 +193,7 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
       const stream = handle.stream(handle.model, context, options);
       return finishRun(await stream.result(), handle, req);
     } catch (error) {
-      throw codedAiError(error);
+      throw codedFailure(runRequest(req), error);
     }
   }
 
@@ -218,7 +209,7 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
     try {
       source = handle.stream(handle.model, context, { ...options, signal: abort.signal });
     } catch (error) {
-      throw codedAiError(error);
+      throw codedFailure(runRequest(req), error);
     }
     return new ReadableStream({
       type: "bytes",
@@ -233,9 +224,12 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
           for await (const event of source) {
             if (event.type === "text_delta") send({ type: "text", delta: event.delta });
           }
-          send({ type: "done", result: finishRun(await source.result(), handle, req) });
+          const message = await source.result();
+          if (abort.signal.aborted) return; // the reader cancelled: nothing failed
+          send({ type: "done", result: finishRun(message, handle, req) });
         } catch (error) {
-          const coded = codedAiError(error) as Error & { code: AiErrorCode };
+          if (abort.signal.aborted) return;
+          const coded = codedFailure(runRequest(req), error);
           send({ type: "error", code: coded.code, message: coded.message });
         }
         if (!abort.signal.aborted) controller.close();
@@ -293,26 +287,21 @@ export class ModelRunner extends WorkerEntrypoint<Cloudflare.Env> {
         options: { maxTokens: req.maxOutputTokens, thinking: false },
       };
     } catch (error) {
-      throw codedAiError(error);
+      throw codedFailure(runRequest(req), error);
     }
   }
 }
 
 const encoder = new TextEncoder();
 
-/** A coded ModelRunner error as-is; anything else becomes AI_UNAVAILABLE. */
-function codedAiError(error: unknown): Error {
-  if (error instanceof Error && "code" in error) return error;
-  return aiError("AI_UNAVAILABLE", "The AI request failed.");
+function runRequest(req: ModelRunRequest): AiRequest {
+  return { operation: "run", modelId: req.modelId };
 }
 
 /** Map a finished pi message to a `ModelRunResult`, or throw the coded error its stop reason means. */
 function finishRun(message: AssistantMessage, handle: ModelHandle, req: ModelRunRequest): ModelRunResult {
   if (message.stopReason === "error" || message.stopReason === "aborted") {
-    const status = handle.lastResponse?.status;
-    if (status === 429) throw aiError("AI_LIMIT", "AI rate limit exceeded.");
-    if (status && status >= 400 && status < 500) throw aiError("AI_INPUT_REJECTED", "AI input rejected.");
-    throw aiError("AI_UNAVAILABLE", "The AI request failed.");
+    throw providerFailure(runRequest(req), message.errorMessage ?? message.stopReason, handle.lastResponse);
   }
 
   const text = message.content
@@ -341,7 +330,8 @@ function finishRun(message: AssistantMessage, handle: ModelHandle, req: ModelRun
 
 /**
  * Run a Workers AI request over HTTPS using the configured gateway and human attribution.
- * Both model decoders also accept REST and completed-job envelopes.
+ * Both model decoders also accept REST and completed-job envelopes. A failed request throws an
+ * error that opens with the HTTP status, which `codedFailure` reads.
  */
 async function runWorkersAiOverHttps(
     gateway: AiGatewayConfig,
@@ -349,41 +339,24 @@ async function runWorkersAiOverHttps(
     input: Record<string, unknown>,
     metadata: { tool: string; automated: boolean; actor: string },
 ): Promise<unknown> {
-  let response: Response;
-  try {
-    response = await fetch(
-        "https://api.cloudflare.com/client/v4/accounts/" +
-        `${encodeURIComponent(gateway.accountId)}/ai/run`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${gateway.apiToken!}`,
-        "cf-aig-gateway-id": gateway.gateway,
-        "cf-aig-metadata": JSON.stringify(metadata),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ model: modelId, input }),
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch {
-    throw aiError("AI_UNAVAILABLE", "The AI decision request failed.");
-  }
-  if (!response.ok) {
-    if (response.status === 429) throw aiError("AI_LIMIT", "AI rate limit exceeded.");
-    if (response.status >= 400 && response.status < 500) {
-      throw aiError("AI_INPUT_REJECTED", "AI decision input rejected.");
-    }
-    throw aiError("AI_UNAVAILABLE", "The AI decision request failed.");
-  }
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    throw aiError("AI_UNAVAILABLE", "The AI decision request failed.");
-  }
+  const response = await fetch(
+      "https://api.cloudflare.com/client/v4/accounts/" +
+      `${encodeURIComponent(gateway.accountId)}/ai/run`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${gateway.apiToken!}`,
+      "cf-aig-gateway-id": gateway.gateway,
+      "cf-aig-metadata": JSON.stringify(metadata),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ model: modelId, input }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+  const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || Array.isArray(body) ||
       !("success" in body) || body.success !== true || !("result" in body)) {
-    throw aiError("AI_UNAVAILABLE",
-      "The AI decision response was malformed: REST envelope without success/result.");
+    throw new Error("Malformed response: REST envelope without success/result.");
   }
   return body.result;
 }
