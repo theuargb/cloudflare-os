@@ -79,6 +79,40 @@ export function gatewayRunConfig(model: AdminModel, reasoning: ReasoningLevel | 
   };
 }
 
+/**
+ * Placeholder auth value for binding-routed requests. pi's API impls require an API key or a
+ * recognized auth header (authorization, x-api-key, cf-aig-authorization) before dispatch;
+ * binding calls are pre-authenticated in-account, so this satisfies the check and the gateway
+ * recognizes and strips it rather than treating it as a BYOK provider key.
+ */
+export const CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL = "cloudflare-gateway-binding";
+
+/**
+ * `Ai#fetch` exists at runtime but @cloudflare/workers-types' `Ai` doesn't declare it, so the
+ * binding is cast structurally to reach the passthrough.
+ */
+type AiFetchBinding = {
+  fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
+};
+
+/**
+ * A fetch over the Workers AI binding. A request's URL already names the gateway route on the
+ * binding's host (see AiGatewayConfig.route), so it passes through unchanged.
+ */
+export function bindingFetch(binding: Ai): typeof fetch {
+  return (input, init) => (binding as unknown as AiFetchBinding).fetch(input, init);
+}
+
+/** Where and how a request reaches a provider through the deployment's gateway. */
+export type AiGatewayRoute = {
+  /** The gateway's root URL; the provider's native API path follows `/<provider>`. */
+  url: string;
+  /** The `cf-aig-authorization` header value. */
+  authorization: string;
+  /** The Workers AI binding to fetch through (see bindingFetch), or unset for HTTPS. */
+  binding?: Ai;
+};
+
 export class AiGatewayConfig {
   readonly gateway: string;
   /**
@@ -139,6 +173,24 @@ export class AiGatewayConfig {
     if (this.providers.has("semantyka") && !this.semantyka) {
       throw new Error("CF_AI_GATEWAY_PROVIDERS lists semantyka, which needs SEMANTYKA_API_KEY.");
     }
+  }
+
+  /**
+   * The route of a request through the gateway, which then applies its own stored provider key.
+   * With the binding transport, every provider addresses the gateway on the binding's host, which
+   * takes no account id (the binding channel carries identity); the paths are otherwise the same.
+   * The constructor guarantees one transport.
+   */
+  route(): AiGatewayRoute {
+    let binding = this.binding;
+    return {
+      url: binding
+          ? `https://workers-binding.ai/ai-gateway/gateways/${this.gateway}`
+          : `https://gateway.ai.cloudflare.com/v1/${this.accountId}/${this.gateway}`,
+      authorization:
+          `Bearer ${binding ? CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL : this.apiToken}`,
+      ...(binding && { binding }),
+    };
   }
 
   /**
