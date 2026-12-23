@@ -89,13 +89,15 @@ export interface AppApi {
  * `PublicApi`'s credential methods. The session performs them itself, from env or cloudflared, so
  * no secret ever comes from argv; they are not commands.
  */
-export const CREDENTIAL_METHODS = ["authenticate", "authenticateFromCfAccess", "createAccount", "login"];
+export const CREDENTIAL_METHODS = [
+  "authenticate", "authenticateFromCfAccess", "createAccount", "login", "linkAccessToPasswordAccount",
+];
 
 /**
  * The root's methods that take password hashes, which the CLI could only take from argv (or a file
  * written for the purpose): not commands either.
  */
-export const ROOT_CREDENTIAL_METHODS = ["changePassword"];
+export const ROOT_CREDENTIAL_METHODS = ["changePassword", "setPasswordSignIn"];
 
 /**
  * The JSDoc tag, on an object property or a named type in api.ts, that marks its value secret:

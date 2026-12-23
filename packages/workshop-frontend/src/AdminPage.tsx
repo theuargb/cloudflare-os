@@ -16,6 +16,7 @@ import { AdminModelsPanel } from './features/ai-models/AdminModelsPanel'
 import { AdminUpdatesPanel } from './features/deployment-updates/AdminUpdatesPanel'
 import { AdminAuditPanel } from './features/admin-audit/AdminAuditPanel'
 import { auditFilterOf } from './features/admin-audit/auditFilter'
+import { AdminUsersPanel } from './features/admin-users/AdminUsersPanel'
 import { auditSettingsOf, type AuditSettings } from './features/admin-audit/auditSettings'
 import { AdminReportsPanel } from './features/admin-reports/AdminReportsPanel'
 import { reportSearchOf } from './features/admin-reports/reportFilter'
@@ -532,6 +533,7 @@ export default function AdminPage() {
           { value: 'formats', label: 'Formats' },
           { value: 'models', label: 'Models' },
           { value: 'access', label: 'Access' },
+          { value: 'users', label: 'Users' },
           ...(auditSettings !== null ? [{ value: 'audit', label: 'Audit' }] : []),
           ...(reportsTab !== null ? [{ value: 'reports', label: 'Reports' }] : []),
           // Also listed while a requested Updates tab waits for the status, so it shows as selected.
@@ -540,6 +542,9 @@ export default function AdminPage() {
             : []),
         ]}
       />
+
+      {/* Accounts and their sign-ins */}
+      {activeTab === 'users' && <AdminUsersPanel admin={admin.api} />}
 
       {/* Deploy-flow updates */}
       {activeTab === 'updates' && (
