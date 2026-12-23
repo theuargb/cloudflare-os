@@ -18,8 +18,10 @@ async function fixture(description?: AccountDescription) {
   const hooks = env.TEST_GATEKEEPER_USER_PICKER.getByName("");
   await runInDurableObject(user, instance => {
     // Keep deployment config local to this test, rather than altering the shared KV binding.
-    const internals = instance as unknown as { env: Cloudflare.Env };
+    const internals = instance as unknown as { env: Cloudflare.Env; vendors: Map<string, unknown> };
     internals.env = { ...internals.env, BLUEPRINTS: { get: async () => null } as unknown as KVNamespace };
+    // The account's vendor stays deployed: accounts of a vendor without a binding are dormant.
+    internals.vendors.set("container", { describe: async () => ({}) });
   });
   const id = await hooks.addAccount(userId, "container", userId, { providesUi: true, description });
   await runInDurableObject(user, instance => {
