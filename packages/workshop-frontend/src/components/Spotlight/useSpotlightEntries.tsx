@@ -7,6 +7,7 @@ import { useAuthenticatedApi } from '../../AuthContext'
 import { createFromFormat } from '../format/useOutputFormats'
 import type { SpotlightEntry } from './ranking'
 import { useAppActionEntries } from './useAppActionEntries'
+import { serverText } from '../../serverText'
 
 // Output formats are served instantly on open and refetched when older than the TTL
 // (stale-while-revalidate). App actions come from useAppActionEntries.
@@ -63,7 +64,7 @@ export function useSpotlightEntries(): SpotlightEntry[] {
         kind: 'create',
         module: CORE_MODULE,
         moduleIcon: coreIcon,
-        title: `Create: ${format.output.noun}`,
+        title: `Create: ${serverText(format.output.noun)}`,
         run: () => { void createFormat(format) },
       })
     }

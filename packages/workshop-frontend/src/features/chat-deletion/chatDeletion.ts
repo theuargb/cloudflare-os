@@ -98,7 +98,11 @@ const names = (titles: readonly string[]) => {
 export const lossLines = ({ newGadgets, unaccepted, workingCopies, pendingActions, agentWorking }: ChatDeletionLosses): string[] => [
   ...(newGadgets.length > 0 ? [`${newGadgets.length === 1 ? 'New gadget' : 'New gadgets'} ${names(newGadgets)}, not accepted yet`] : []),
   ...(unaccepted.length > 0 ? [`Changes not yet accepted to ${names(unaccepted)}`] : []),
-  ...(pendingActions > 0 ? [`${pendingActions === 1 ? '1 action' : `${pendingActions} actions`} waiting for approval (${pendingActions === 1 ? 'it won’t' : 'they won’t'} run)`] : []),
-  ...(workingCopies.length > 0 ? [`Its working ${workingCopies.length === 1 ? 'copy' : 'copies'} of ${names(workingCopies)}, including accepted changes`] : []),
+  ...(pendingActions > 0 ? [pendingActions === 1
+    ? '1 action waiting for approval (it won’t run)'
+    : `${pendingActions} actions waiting for approval (they won’t run)`] : []),
+  ...(workingCopies.length > 0 ? [workingCopies.length === 1
+    ? `Its working copy of ${names(workingCopies)}, including accepted changes`
+    : `Its working copies of ${names(workingCopies)}, including accepted changes`] : []),
   ...(agentWorking ? ['The agent’s work in progress (it stops)'] : []),
 ]

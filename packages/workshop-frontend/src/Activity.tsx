@@ -24,6 +24,7 @@ import {
   awaitsSave, chatBranchPending, unsavedConnections, OUTCOME_UNKNOWN_COPY,
 } from './features/approvals/pendingChangeGroups'
 import type { ChatWithChanges } from './features/approvals/chatsWithChanges'
+import { serverText } from './serverText'
 
 export type ActivityView = 'review' | 'history' | 'auto'
 
@@ -703,7 +704,7 @@ const ChatChangesRow = ({ chat, onOpen }: { chat: ChatWithChanges; onOpen: () =>
     >
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] font-medium leading-[18px] tracking-[-0.25px] text-kumo-default">
-          {chat.title || 'Chat'}
+          {serverText(chat.title) || 'Chat'}
         </span>
         <span className="mt-0.5 block truncate text-[12px] leading-4 tracking-[-0.2px] text-kumo-inactive">
           {summary.charAt(0).toUpperCase() + summary.slice(1)}
@@ -748,7 +749,7 @@ function HistoryRow({
         <span className="flex min-w-0 items-center gap-2">
           <TypeIcon record={record} className="flex-shrink-0 text-kumo-inactive" />
           <span className="truncate text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-default">
-            {record.description.title}
+            {serverText(record.description.title)}
           </span>
           <span className="hidden flex-shrink-0 truncate text-[12px] leading-4 tracking-[-0.1px] text-kumo-inactive sm:inline">
             {record.resourceTitle}
@@ -768,7 +769,7 @@ function HistoryRow({
         <div className="border-b border-kumo-line/70 px-5 pb-3 pl-[86px] pt-1">
           {record.description.description && (
             <p className="m-0 whitespace-pre-wrap text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-subtle">
-              {record.description.description}
+              {serverText(record.description.description)}
             </p>
           )}
           <ActionFields fields={entryFields(record)} className="mt-2 max-w-2xl" />

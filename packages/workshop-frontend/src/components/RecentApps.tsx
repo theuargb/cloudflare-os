@@ -3,6 +3,7 @@ import { Clock, ArrowRight } from '@phosphor-icons/react'
 import { useAuthenticatedApi } from '../AuthContext'
 import { useState, useEffect } from 'react'
 import { WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
+import { serverText } from '../serverText'
 
 // A simple deterministic gradient based on the gadget ID
 function getGradient(id: string): string {
@@ -49,7 +50,7 @@ function AppRow({ gadget }: { gadget: WorkspaceMetadataWithTimestamps }) {
       {/* Info */}
       <div className="flex-1 min-w-0">
         <h3 className="text-sm font-medium text-kumo-default truncate">
-          {gadget.title || 'Untitled Workspace'}
+          {serverText(gadget.title || 'Untitled Workspace')}
         </h3>
         {gadget.owner && (
           <p className="text-xs text-kumo-subtle truncate mt-0.5">

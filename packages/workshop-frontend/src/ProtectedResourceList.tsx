@@ -13,6 +13,7 @@ import { GatekeeperIcon } from './components/GatekeeperIcon'
 import { readChatDeletion } from './features/chat-deletion/chatDeletion'
 import { DeleteChatPanel } from './features/chat-deletion/DeleteChatDialog'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
+import { serverText } from './serverText'
 import type { VendorBranding } from './useVendorBranding'
 
 type Branches = Map<string, Branch>
@@ -375,7 +376,9 @@ export const ProtectedResourceList = ({
                 : chats === 'failed'
                   ? 'Couldn’t check which chats use this connection.'
                   : blocked
-                    ? `${one ? 'This chat contains' : `These ${chats.length} chats contain`} data from it. Delete ${one ? 'it' : 'them'} first, then delete the connection.`
+                    ? one
+                      ? 'This chat contains data from it. Delete it first, then delete the connection.'
+                      : `These ${chats.length} chats contain data from it. Delete them first, then delete the connection.`
                     : 'People you add will no longer need to verify access to this resource. Gadgets and agents will no longer be able to read data from this resource.'}
             </p>
             {blocked && (
@@ -389,11 +392,11 @@ export const ProtectedResourceList = ({
                         returnToChatRef.current = chat.id
                         setChatToDelete(chat)
                       }}
-                      aria-label={`Delete ${chat.title || 'Untitled chat'}`}
+                      aria-label={`Delete ${serverText(chat.title) || 'Untitled chat'}`}
                       className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-start text-[13px] leading-5 text-kumo-default hover:bg-kumo-elevated focus-visible:ring-2 focus-visible:ring-kumo-ring focus-visible:outline-none"
                     >
                       <ChatCircle size={14} className="shrink-0 text-kumo-subtle" aria-hidden />
-                      <span className="min-w-0 flex-1 truncate">{chat.title || 'Untitled chat'}</span>
+                      <span className="min-w-0 flex-1 truncate">{serverText(chat.title) || 'Untitled chat'}</span>
                       <span aria-hidden className="flex shrink-0 items-center gap-1 text-[12px] text-kumo-danger">
                         <Trash size={12} />
                         Delete
