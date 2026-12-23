@@ -54,7 +54,8 @@ export function useSpotlightEntries(): SpotlightEntry[] {
       title: 'Create workspace',
       keywords: ['new chat', 'assistant', 'conversation', 'dialog'],
       featured: true,
-      run: () => navigate({ to: '/' }),
+      // Spotlight opens only under a shell app, which owns Home.
+      run: () => navigate({ to: '/chat' }),
     })
     for (const format of formats) {
       entries.push({
