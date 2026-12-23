@@ -1093,9 +1093,10 @@ describe("decision handoff using the existing execution row", () => {
 // approval applies the chat's pending writes up to and including its own, in order, up to the
 // first that fails. In Auto, an auto-approvable write, with every pending write before it
 // auto-approvable too, applies so as it is staged; switching to Auto applies nothing. A rejection
-// applies nothing. A turn makes one more request once everything it staged is approved: within
-// its step and without a note if that all applied as it was staged, whether before the step ends
-// or after; else as a resume, when the last approval lands. A rejected write ends the wait for
+// applies nothing. A write whose apply failed stays pending, and the turn takes the failure as
+// its answer. A turn makes one more request once everything it staged is approved or failed:
+// within its step and without a note if that all applied as it was staged, whether before the
+// step ends or after; else as a resume, when the last decision lands. A rejected write ends the wait for
 // good, as does a newer prompt. A turn that ends normally in Auto, with every pending write
 // auto-approvable, applies them all (the end-of-turn accept).
 //
@@ -1124,9 +1125,15 @@ class ResumeModel {
   requests = 0;
   nudges = 0;
   fail = 0;
+  /** The pending writes whose last apply failed, which answer the turn waiting on them. */
+  failed = new Set<number>();
 
   #apply(i: number): boolean {
-    if (--this.fail === 0) return false;
+    if (--this.fail === 0) {
+      this.failed.add(i);
+      return false;
+    }
+    this.failed.delete(i);
     this.states[i] = "approved";
     return true;
   }
@@ -1153,7 +1160,8 @@ class ResumeModel {
   #carryOn(resumed: boolean) {
     if (this.waiting.some(i => this.states[i] === "rejected")) {
       this.waiting = [];
-    } else if (this.waiting.length && this.waiting.every(i => this.states[i] === "approved")) {
+    } else if (this.waiting.length &&
+        this.waiting.every(i => this.states[i] === "approved" || this.failed.has(i))) {
       this.waiting = [];
       this.requests++;
       if (resumed) this.nudges++;
