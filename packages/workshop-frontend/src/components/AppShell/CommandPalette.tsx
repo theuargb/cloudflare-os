@@ -12,6 +12,7 @@ import type { WorkspaceMetadataWithTimestamps, OutputFormatOffer } from '@gadget
 import { FormatGlyph } from '../format/FormatVisuals'
 import { createFromFormat } from '../format/useOutputFormats'
 import { isImeComposing } from '../../keyboardEvent'
+import { serverText } from '../../serverText'
 
 // A ⌘K command palette: jump to a workspace or a primary destination. Because it's keyboard-driven
 // and opened many times a day, it deliberately has *no* open/close animation (instant feels faster
@@ -228,7 +229,7 @@ export default function CommandPalette({
     // general starting point; the format shortcuts follow it in the admin's configured order.
     const formatCommands: Command[] = formats.map((format) => ({
       id: `format-${format.blueprintId}`,
-      label: `New ${format.output.noun}`,
+      label: `New ${serverText(format.output.noun)}`,
       hint: 'Format',
       icon: <FormatGlyph output={format.output} size="md" />,
       run: () => { void createFormat(format) },
@@ -260,7 +261,7 @@ export default function CommandPalette({
       .toSorted((a, b) => b.lastActive.getTime() - a.lastActive.getTime())
       .map((g) => ({
         id: `ws-${g.id}`,
-        label: g.title || 'Untitled workspace',
+        label: serverText(g.title || 'Untitled workspace'),
         hint: 'Workspace',
         icon: <SquaresFour size={15} className="text-kumo-inactive" />,
         run: () => navigate({ to: '/workspace/$id', params: { id: g.id } }),
@@ -270,7 +271,7 @@ export default function CommandPalette({
       .toSorted((a, b) => b.recency - a.recency)
       .map((b) => ({
         id: `bp-${b.id}`,
-        label: b.title,
+        label: serverText(b.title),
         hint: 'Blueprint',
         icon: <Blueprint size={15} className="text-kumo-inactive" />,
         run: () => navigate({ to: '/blueprint/$id', params: { id: b.id } }),

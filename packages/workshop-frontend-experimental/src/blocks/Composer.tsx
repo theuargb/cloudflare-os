@@ -1,20 +1,27 @@
-import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { documentLength } from '@/billow'
 import { BillowEditor, type BillowEditorHandle } from '@/billow/react'
 import { ArrowUp02Icon, StopIcon } from '@/components/icons'
 import { Button } from '@gadgets/ui'
 import { useHandler } from '@/hooks/useHandler'
+import { useLastingValue } from '@/hooks/useLastingValue'
 import { useUnsentWork } from '@/hooks/unsentWork'
+import { forgetKeptDraftIf, keptDraftIsOwn, keptDraftRevision, readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
 import { byRecentUse, recordCommandUse } from '@/prefs/recentCommands'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { ComposerAddMenu, type ComposerAddActions } from './ComposerAddMenu'
 import { ComposerAttachmentTray } from './ComposerAttachmentTray'
 import type { ComposerCommand } from './composerCommand'
 import { ComposerConnectionLines, type ComposerConnection } from './ComposerConnectionLines'
+import { ComposerDictationButton } from './ComposerDictationButton'
+import { ComposerDictationNotice } from './ComposerDictationNotice'
+import { ComposerFocusLine } from './ComposerFocusLine'
+import { ComposerWaveform } from './ComposerWaveform'
 import {
-  appendedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftIsEmpty, draftOf, draftPills,
-  draftWords, menuOpenerAt, pillLabel, withoutPill, withoutWordsAt, withLinkForWords, withPill, withPillForWords, wordsAround, type DraftChange,
-  type DraftDocument, type DraftFormat, type DraftLinkPill, type DraftPill, type DraftRegistry, type NewDraftPill,
+  appendedText, dictatedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftFromKept, draftIsEmpty, draftOf, draftPills,
+  focusSpoken,
+  draftWords, keptDraftOf, menuOpenerAt, pillLabel, withoutPill, withoutWordsAt, withLinkForWords, withPill, withPillForWords, wordsAround, type DraftChange,
+  type DraftDocument, type DraftFocus, type DraftFormat, type DraftLinkPill, type DraftPill, type DraftRegistry, type NewDraftPill,
 } from './composerDraft'
 import { ComposerDraftCopy } from './ComposerDraftCopy'
 import { createDraftRegistry } from './composerDraftRegistry'
@@ -23,8 +30,10 @@ import { ComposerPillTooltip } from './ComposerPillTooltip'
 import { ComposerProblem } from './ComposerProblem'
 import { linkEndedAt, linksIn } from './draftLinks'
 import { leadingCommand } from './slashCommands'
-import { useComposerAttachments } from './useComposerAttachments'
+import { attachmentsLabel, holdsDraft, uploadProblem, useComposerAttachments, type ComposerUploads } from './useComposerAttachments'
 import { useComposerAttachmentDrop } from './useComposerAttachmentDrop'
+import type { DictationStatus } from './dictation'
+import { useComposerDictation } from './useComposerDictation'
 import '@/billow/styles.css'
 import './Composer.css'
 
@@ -55,22 +64,46 @@ export type ComposerLinks = {
   onFound: (urls: string[]) => void
   /** The line with that key was taken off. */
   onRemove: (key: string) => void
+  /** The links still written in the draft, once some of it was deleted: a line whose link is gone goes too. */
+  onPresent: (urls: string[]) => void
   /** The draft went, with those of the lines that were made; the rest went as the links they are. */
   onSent: () => void
 }
 
 export type ComposerProps = {
   /**
-   * Files are local draft attachments; uploading is the caller's responsibility. Resolves to
+   * Files are local draft attachments; uploading is the caller's responsibility, as they are
+   * added (`uploads`) or as the message is sent. `focus` is what the draft says the viewer was
+   * looking at (`viewing`), where its pill was left on, which a skill goes without. Resolves to
    * whether the message went: the draft is cleared only once it has, and is kept, unsendable,
    * while it is going.
    */
-  onSend: (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[]) => boolean | Promise<boolean>
+  onSend: (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[], focus?: DraftFocus) => boolean | Promise<boolean>
   /**
    * What the draft starts with, such as a message that did not go from a composer that has since
    * gone, with the connections it was given.
    */
-  initialDraft?: { text: string; files: readonly File[]; command?: ComposerCommand; connections?: readonly ComposerConnection[] }
+  initialDraft?: {
+    text: string
+    files: readonly File[]
+    command?: ComposerCommand
+    connections?: readonly ComposerConnection[]
+    /** The offer of what the viewer is looking at (`viewing`) that the draft had turned down, so that it is not given it again. */
+    declinedOffer?: number
+    /**
+     * It is a message of this page's that did not go, which was kept as it was written (`draftKey`):
+     * it is kept again only in place of this page's own keeping, not of a draft another tab has
+     * kept under the same key since, which stays for that tab to have back.
+     */
+    unsent?: true
+  }
+  /**
+   * Where the draft is kept on this device as it is written (`prefs/keptDrafts`), for a reload to
+   * have it back: its words and links, the skill it goes with and the format it starts with. Its
+   * files and connections are not kept. The draft opens with what was kept there, unless it is
+   * given something to start with (`initialDraft`), which is then what is kept.
+   */
+  draftKey?: string
   /**
    * The skills and commands the draft can be sent with, offered in the add menu, which a `/` or
    * an `@` typed at the start of a word opens too: one chosen is a
@@ -94,6 +127,22 @@ export type ComposerProps = {
    * with, and is told when the draft changes it: its pill deleted, or had back by undoing that.
    */
   format?: { value?: DraftFormat; onChange: (format: DraftFormat | undefined) => void }
+  /**
+   * What the viewer is looking at beside the draft, such as a gadget and the spot in it, offered
+   * to its message so that "this" means something there: a line over the draft that says what
+   * will be sent, and takes it off (`ComposerFocusLine`). Each offer
+   * (`DraftFocus.offer`) goes once: one taken off stays off until another is made, and one sent
+   * is not offered again. It follows what is offered as that changes, and goes when nothing is,
+   * or while the draft goes with a skill. It is no reason to send by itself.
+   */
+  viewing?: DraftFocus
+  /**
+   * The draft's files on their way up, where whoever has the composer uploads each as it is
+   * added rather than as the message is sent: its tile says how far it has got, taking it off
+   * calls it off, and one that failed can be tried again. The draft cannot go while one is still
+   * on its way or did not get there.
+   */
+  uploads?: ComposerUploads
   /** Why the last message did not go, shown over the composer until dismissed. */
   problem?: { message: string; onDismiss: () => void }
   /**
@@ -122,10 +171,22 @@ export type ComposerProps = {
 // A button in the field: smaller than a Button, with an icon to match (`--composer-button`).
 const COMPOSER_BUTTON = 'size-(--composer-button) [&>svg]:size-[calc(var(--composer-button)*0.47)]'
 
-// The draft's text, and the copies of it that measure it: 16px at least on a phone, which zooms
-// in on a field with smaller text when it is focused. Its lines are as tall as a pill and the
-// room round it, so that a line with one is no taller than a line without.
-const DRAFT_TEXT = 'composer-draft text-base/6 max-md:text-[16px]/6 wrap-anywhere whitespace-pre-wrap'
+// What the draft says while dictation writes it and has written nothing yet, once it has taken a
+// while (`DICTATING_SAID_AFTER`), so that what is over at once does not flash up: nothing while it
+// listens, which the waveform along its foot says.
+const DICTATING: Record<DictationStatus, string> = {
+  idle: '',
+  starting: 'Starting voice typing…',
+  downloading: 'Downloading the language pack…',
+  listening: '',
+  finishing: 'Finishing…',
+}
+const DICTATING_SAID_AFTER = 700
+
+// The draft's text, and the copies of it that measure it: 15px on desktop (matching chat messages)
+// and 16px on a phone, which zooms in on a field with smaller text when it is focused. Its lines
+// are 26px, tall enough for 24px inline pills with clear room between wrapped lines.
+const DRAFT_TEXT = 'composer-draft text-[15px]/6.5 max-md:text-[16px]/6.5 wrap-anywhere whitespace-pre-wrap'
 // As tall as its lines, up to the most it grows to before it scrolls inside the field.
 const DRAFT_FIELD = `${DRAFT_TEXT} composer-field overflow-y-auto`
 
@@ -139,12 +200,23 @@ const apply = (field: BillowEditorHandle<DraftRegistry>, { draft, move }: DraftC
 // What tells one format from another, as far as the draft shows it.
 const formatKey = (format: DraftFormat | undefined) => format && `${format.template ? 'template' : 'format'}:${format.icon}:${format.noun}`
 
+// `base` with `said` appended as a single normalized trailing string node, for live dictation
+// previews and keeping only the settled words on this device.
+const withPreview = (base: DraftDocument, said: string): DraftDocument => {
+  if (!said) return base
+  const [added] = dictatedText(base, said).replacement
+  if (!added) return base
+  const last = base.at(-1)
+  return typeof last === 'string' ? [...base.slice(0, -1), `${last}${added}`] : [...base, added]
+}
+
 /**
  * Starts inline, then lifts the growing message above the actions when it wraps. What the draft
- * holds besides its words (the skill it goes with, the format it starts with, its connections) is
- * a pill each at its start, ahead of the words, which is deleted as a character is.
+ * holds besides its words (the skill it goes with, the format it starts with, its connections,
+ * what its writer is looking at) is a pill each at its start, ahead of the words, which is
+ * deleted as a character is.
  */
-export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading, onCommandsWanted, format, problem, stop, addActions, endSlot, links, addMenuInPlace, autoFocus, ref }: ComposerProps) => {
+export const Composer = ({ onSend, initialDraft, draftKey, commands = [], commandsLoading, onCommandsWanted, format, viewing, uploads, problem, stop, addActions, endSlot, links, addMenuInPlace, autoFocus, ref }: ComposerProps) => {
   const editor = useRef<BillowEditorHandle<DraftRegistry>>(null)
   // The connections this draft was given, by their keys: one cut from it is had back as it was.
   const [given] = useState(() => new Map(initialDraft?.connections?.map((connection) => [connection.key, connection])))
@@ -158,28 +230,53 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
     return () => `pill-${draft}-${(made += 1)}`
   })
   const asPill = (pill: NewDraftPill) => ({ type: 'item', id: newId(), ...pill }) as DraftPill
-  const [opensWith] = useState(() => draftOf({ ...initialDraft, format: format?.value }, newId))
+  const [opensWith] = useState(() =>
+    (initialDraft || draftKey === undefined ? undefined : draftFromKept(readKeptDraft(draftKey), newId, format?.value))
+      ?? draftOf({ ...initialDraft, format: format?.value }, newId))
+  // Which keeping of the draft is this composer's: the one it opened with, then the last it
+  // made. One that kept nothing leaves the last as it was, which is then what may still be there.
+  const [openedAt] = useState(() => (initialDraft || draftKey === undefined ? undefined : keptDraftRevision(draftKey)))
+  const keptAt = useRef(openedAt)
+  // What of the draft was last kept, as it is written out. A change that leaves that as it was,
+  // as what the viewer is looking at coming or going does, keeps nothing again: writing the same
+  // out once more would only be in place of what another tab has kept under the key since.
+  const [openedAs] = useState(() => JSON.stringify(keptDraftOf(opensWith)))
+  const lastKept = useRef(openedAs)
+  const keep = (kept: DraftDocument, again = false) => {
+    if (draftKey === undefined) return
+    const next = keptDraftOf(kept)
+    const written = JSON.stringify(next)
+    if (!again && written === lastKept.current) return
+    lastKept.current = written
+    keptAt.current = writeKeptDraft(draftKey, next) ?? keptAt.current
+  }
   // The draft as its editor has it, which says each change.
   const [draft, setDraft] = useState(opensWith)
   const words = draftWords(draft)
   const pills = draftPills(draft)
   const removalHint = useId()
+  const focusHint = useId()
   // The skill or command the draft goes with, once chosen, the format it starts with, and the
   // connections it gives the chat.
   const command = draftCommand(draft)?.data
   const startsAs = draftFormat(draft)?.data
   const ready = draftConnections(draft)
   // The links that wait on something, each a line over the draft: one made is a pill in it.
-  const waiting = links ? links.lines.filter(({ pending, problem: failed, ask }) => pending || failed || ask) : []
+  const waiting = links ? links.lines.filter(({ pending, problem: failed, ask, caution }) => pending || failed || ask || caution) : []
   // The draft has been sent and it is not known yet whether it went: it stays as it is meanwhile.
   const [sending, setSending] = useState(false)
   const [expanded, setExpanded] = useState(false)
   // Asked to stop and not yet stopped: steering would be refused, and asking again is no use.
   const [stopping, setStopping] = useState(false)
   if (stopping && !stop) setStopping(false)
-  const { attachments, addFiles, removeAttachment, clearAttachments } = useComposerAttachments(initialDraft?.files)
-  // What a reload would lose: its words, its files and the connections made for it, or a message on its way.
-  useUnsentWork(words !== '' || attachments.length > 0 || ready.length > 0 || sending)
+  const { attachments, addFiles, removeAttachment, clearAttachments } = useComposerAttachments(initialDraft?.files, uploads)
+  // A file still on its way up holds the draft, as one that did not get there does until it is taken off.
+  const filesHeld = attachments.some(holdsDraft)
+  // What is said is written in the draft as it is heard, and what is kept of it once it stops.
+  const dictation = useComposerDictation({ disabled: sending, onWords: (said, requested) => keepDictated(said, requested) })
+  const dictatedId = useId()
+  // What a reload would lose: its words, said or written, its files and the connections made for it, or a message on its way.
+  useUnsentWork(words !== '' || dictation.said !== '' || attachments.length > 0 || ready.length > 0 || sending)
   const addDraftFiles = (files: FileList | File[]) => {
     if (!sending) addFiles(files)
   }
@@ -195,6 +292,8 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
   const pressed = useRef(false)
   useLayoutEffect(() => {
     fieldRef.current = editor.current?.getElement() ?? null
+    // What it was given to start with is kept as that, whatever was kept there.
+    if (initialDraft && (!initialDraft.unsent || draftKey === undefined || keptDraftIsOwn(draftKey))) keep(opensWith, true)
     if (autoFocus) editor.current?.focus()
     // Only as it opens: where the focus is after that is the user's.
   }, [])
@@ -223,17 +322,34 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
   const connecting = waiting.some(({ pending }) => pending)
   const connectionsRefused = !!command && ready.length > 0
   // Steering the agent takes words alone: whatever else the draft holds waits for it to finish.
-  const canSteer = !!stop && !stopping && !!words && attachments.length === 0 && ready.length === 0 && !command && !startsAs
-  const canSend = !sending && !connecting && !filesRefused && !connectionsRefused &&
-    (stop ? canSteer : !!command || !!words || attachments.length > 0 || ready.length > 0 || startsAs !== undefined)
+  // What was said and still waits is words to send, which go in the draft as it is sent.
+  const hasWords = !!words || dictation.said !== ''
+  const canSteer = !!stop && !stopping && hasWords && attachments.length === 0 && ready.length === 0 && !command && !startsAs
+  const canSend = !sending && !connecting && !filesHeld && !filesRefused && !connectionsRefused &&
+    (stop ? canSteer : !!command || hasWords || attachments.length > 0 || ready.length > 0 || startsAs !== undefined)
   const showSend = !stop || canSteer
+  // Until anything is written, or given to send, the microphone is where Send would be, which has
+  // nothing to send yet; once there is, the writer has chosen to type. It stays while it is under way,
+  // so that it can be stopped, though what it hears is something to send.
+  const nothingToSend = !words && !command && attachments.length === 0 && ready.length === 0 && startsAs === undefined
+  const showMic = dictation.supported && (nothingToSend || dictation.active)
+  const dictatingSays = useLastingValue(DICTATING[dictation.state.status], DICTATING_SAID_AFTER)
+  // The one in Send's place is drawn coming in only once it has taken the other's, not as the composer opens.
+  const [micWas, setMicWas] = useState(showMic)
+  const [swapped, setSwapped] = useState(false)
+  if (micWas !== showMic) {
+    setMicWas(showMic)
+    setSwapped(true)
+  }
   // Why the draft cannot go as it is, where that is for what it holds rather than for want of words.
   const refusal = (() => {
     if (sending) return undefined
     const kind = command?.kind === 'skill' ? 'skill' : 'command'
     if (filesRefused || connectionsRefused) return `${filesRefused ? 'Files' : 'Connections'} can’t go with a ${kind}. Remove them, or the ${kind}.`
     if (command && stop) return `${command.title} can be used once the agent has finished.`
-    if (startsAs && stop) return `${startsAs.template ? 'Templates' : 'Formats'} can be used once the agent has finished.`
+    if (startsAs && stop) return `${startsAs.template ? 'Blueprints' : 'Formats'} can be used once the agent has finished.`
+    const notUploaded = uploadProblem(attachments)
+    if (notUploaded) return notUploaded
     return ready.length > 0 && stop ? 'Connections can be added once the agent has finished.' : undefined
   })()
   // Those chosen last first: with many skills, the + menu's few are those the user goes back to,
@@ -242,22 +358,44 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
   const { recentCommands } = usePreferencesSnapshot()
   const ordered = useMemo(() => byRecentUse(commands, recentCommands), [commands, recentCommands])
 
+  // While dictating, the draft is what it was as that started (`dictationBase`) with what is
+  // heard so far after its words, rewritten as more is heard and as the browser changes its guess,
+  // none of which is anything to undo. What is kept of it once it stops is then one change, made
+  // from the draft as it was, as if typed at once.
+  const dictationBase = useRef<DraftDocument>(undefined)
+  const dictationSaid = useRef('')
+  const dictationSettled = useRef('')
+  dictationSaid.current = dictation.said
+  dictationSettled.current = dictation.state.final.trim()
+
   // Changes the draft from outside it. A browser gives an editor the focus as its cursor is
   // placed, which a change does: the field knows it is not being gone to (`changing`), and
   // whatever had the focus has it back, unless the draft is where to carry on (`focus`), which
-  // then has the focus first, with its cursor where it was.
+  // then has the focus first, with its cursor where it was. While dictating, external changes
+  // apply to the draft underneath the preview (`dictationBase`) and rebase the preview on top,
+  // so that e.g. stopping the agent never loses a queued steer.
   const changing = useRef(false)
-  const change = (focus: boolean, make: (field: BillowEditorHandle<DraftRegistry>) => void) => {
+  const rebasing = useRef(false)
+  const change = (focus: boolean, make: (field: BillowEditorHandle<DraftRegistry>) => void, raw = false) => {
     const field = editor.current
     if (!field) return
     const had = document.activeElement
+    const rebase = !raw && dictationBase.current !== undefined
     changing.current = true
+    if (rebase) rebasing.current = true
     try {
       if (focus) field.focus()
+      if (rebase && dictationSaid.current) field.replaceDocument(dictationBase.current!, { history: 'preserve', selection: 'end' })
       make(field)
+      if (rebase) {
+        dictationBase.current = field.getDocument()
+        if (dictationSaid.current) field.replaceDocument(withPreview(dictationBase.current, dictationSaid.current), { history: 'preserve', selection: 'end' })
+      }
     } finally {
+      rebasing.current = false
       changing.current = false
     }
+    if (rebase) keep(withPreview(dictationBase.current!, dictationSettled.current))
     if (focus || had === document.activeElement) return
     // Where nothing had it, nothing has it again: not the draft, for a change that was not made in it.
     if (had instanceof HTMLElement && had !== document.body) had.focus({ preventScroll: true })
@@ -292,10 +430,54 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
     field.replaceRange(range, replacement)
   })
 
+  const keepDictated = (said: string, requested = false) => {
+    const base = dictationBase.current
+    dictationBase.current = undefined
+    const onMic = document.activeElement instanceof HTMLElement && 'dictationButton' in document.activeElement.dataset
+    // Return focus to the draft after an explicit stop, or when the microphone itself held focus
+    // and kept words will swap it away for Send; leave focus alone otherwise.
+    change(requested || (said !== '' && onMic), (field) => {
+      rebasing.current = true
+      try {
+        if (base) field.replaceDocument(base, { history: 'preserve', selection: 'end' })
+        if (!said) return
+        const { range, replacement } = dictatedText(field.getDocument(), said)
+        field.replaceRange(range, replacement)
+      } finally {
+        rebasing.current = false
+      }
+      keep(field.getDocument())
+    }, true)
+  }
+  useLayoutEffect(() => {
+    const field = editor.current
+    if (!field) return
+    if (!dictation.active) {
+      // It stopped with nothing to keep, as what it guessed and took back.
+      if (dictationBase.current) keepDictated('')
+      return
+    }
+    const base = dictationBase.current ??= field.getDocument()
+    change(false, (editing) => editing.replaceDocument(withPreview(base, dictation.said), { history: 'preserve', selection: 'end' }), true)
+    // Keep only settled words on this device while listening; interim guesses are never persisted.
+    keep(withPreview(base, dictationSettled.current))
+    // The latest heard in view, however long it has got.
+    const scroller = fieldRef.current
+    if (scroller) scroller.scrollTop = scroller.scrollHeight
+  }, [dictation.active, dictation.said, dictation.state.final])
+
+  // The draft as it goes: what is being said is kept in it first, so that a message that does not
+  // go keeps it.
+  const withSaid = () => {
+    if (!dictation.active) return draft
+    keepDictated(dictation.take(), true)
+    return editor.current?.getDocument() ?? draft
+  }
+
   useImperativeHandle(ref, () => ({
     focus: () => editor.current?.focus(),
     addConnection: (connection, replacing) => {
-      const current = editor.current?.getDocument() ?? []
+      const current = dictationBase.current ?? editor.current?.getDocument() ?? []
       const had = current.find((node) => typeof node !== 'string' && node.itemType === 'connection' && node.data.key === connection.key)
       if (had && typeof had !== 'string') {
         given.set(connection.key, connection)
@@ -334,21 +516,22 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
   useLayoutEffect(() => {
     const field = editor.current
     if (!field) return
-    const current = field.getDocument()
+    const current = dictationBase.current ?? field.getDocument()
     const had = draftFormat(current)?.data
     if (startsKey !== followed.current) {
       followed.current = startsKey
       told.current = undefined
-      const pill = draftFormat(current)
       if (formatKey(had) === startsKey) return
       // One chosen in place of the draft's is the one it had all along, so that undoing what was
       // written since does not bring the other back; one chosen where it had none is a step of
       // its own to undo. One taken away is not a step: it goes once the message that had it has
       // gone, which leaves nothing to undo.
-      change(false, () => {
-        if (starts && pill) field.updateItem(pill.id, starts)
-        else if (starts) apply(field, withPill(current, asPill({ itemType: 'format', data: starts })))
-        else if (pill) apply(field, withoutPill(current, pill.id), 'preserve')
+      change(false, (editing) => {
+        const doc = editing.getDocument()
+        const pill = draftFormat(doc)
+        if (starts && pill) editing.updateItem(pill.id, starts)
+        else if (starts) apply(editing, withPill(doc, asPill({ itemType: 'format', data: starts })))
+        else if (pill) apply(editing, withoutPill(doc, pill.id), 'preserve')
       })
       return
     }
@@ -358,6 +541,14 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
       changeFormat(had)
     }
   }, [startsKey, draft])
+
+  // What the viewer is looking at goes with the message unless it is taken off, as each offer
+  // is once: taken off, it stays off until another offer is made, and once sent, it is not
+  // offered again. Not while the draft goes with a skill, which goes alone.
+  const [declined, setDeclined] = useState(initialDraft?.declinedOffer)
+  const [spent, setSpent] = useState<number>()
+  const offered = command || viewing?.offer === spent ? undefined : viewing
+  const including = offered !== undefined && offered.offer !== declined
 
   // The + menu is opened by its button, and by a `/` or an `@` typed at the start of a word, which
   // is how a skill or a connection is asked for elsewhere. One typed may be meant as what it is,
@@ -409,6 +600,11 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
     const previous = shown.current
     shown.current = next
     setDraft(next)
+    if (!rebasing.current) keep(dictationBase.current ? withPreview(dictationBase.current, dictationSettled.current) : next)
+    // Written in, what dictation had to say is old news.
+    if (!changing.current) dictation.clearNotice()
+    // On every change: a link pill replaced by typing leaves the draft as long as it was.
+    if (links?.lines.length) links.onPresent(linksIn(draftWords(next)))
     // The first thing written in it.
     if (draftIsEmpty(previous) && !draftIsEmpty(next)) onCommandsWanted?.()
     const key = about.current
@@ -435,11 +631,15 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
 
   // The message went, so its draft is done with: unless stopping the agent has put what was
   // waiting for it in the draft meanwhile. What it starts with is its keeper's to take off.
-  const clearSent = (sent: DraftDocument) => {
+  const clearSent = (sent: DraftDocument, viewed: DraftFocus | undefined) => {
+    if (viewed) setSpent(viewed.offer)
     change(false, (field) => {
       const left = draftAfterSent(field.getDocument(), sent)
       if (left) field.replaceDocument(left, { history: 'reset', selection: 'end' })
     })
+    // A composer that went while its message was on its way is not there to say the draft has gone.
+    // Only its own keeping: a draft kept under the same key since, as in another tab, is not this one's to forget.
+    if (!editor.current && draftKey !== undefined) forgetKeptDraftIf(draftKey, keptAt.current)
     links?.onSent()
     clearAttachments()
   }
@@ -479,26 +679,40 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
       <form
         ref={formRef}
         data-file-drag={isFileDragActive || undefined}
-        className="relative overflow-clip rounded-[21px] bg-kumo-elevated ring-1 ring-kumo-line transition-shadow duration-100 hover:ring-kumo-focus/8 has-focus-visible:ring-kumo-focus/8 data-file-drag:ring-kumo-focus/8 motion-reduce:transition-none"
+        className="relative overflow-clip rounded-[23px] bg-kumo-elevated ring-1 ring-kumo-line transition-shadow duration-100 hover:ring-kumo-focus/8 has-focus-visible:ring-kumo-focus/8 data-file-drag:ring-kumo-focus/8 motion-reduce:transition-none"
         {...dropHandlers}
         onPointerEnter={onCommandsWanted}
         aria-busy={sending || undefined}
         onSubmit={(event) => {
           event.preventDefault()
           if (!canSend) return
+          // Sending a message adds those the user was cautioned about, which then hold it as any
+          // link connecting does, to be sent once they are. Steering or a command takes words
+          // alone, so there they go as the links they are.
+          const toAdd = stop || command ? [] : waiting.filter(({ addOnSend }) => addOnSend)
+          if (toAdd.length > 0) {
+            for (const { addOnSend } of toAdd) addOnSend!()
+            return
+          }
           editor.current?.focus()
+          const going = withSaid()
+          const text = draftWords(going)
           // A command typed out in full, which was not chosen from the menu, goes as a command too.
-          const typed = command || stop || attachments.length || ready.length ? undefined : leadingCommand(commands, words)
-          const sent = onSend(typed ? typed.args : words, attachments.map(({ file }) => file), command ?? typed?.command, ready.length ? ready : undefined)
+          const typed = command || stop || attachments.length || ready.length ? undefined : leadingCommand(commands, text)
+          const goesWith = command ?? typed?.command
+          const message = [typed ? typed.args : text, attachments.map(({ file }) => file), goesWith, ready.length ? ready : undefined] as const
+          // What the viewer is looking at goes with it unless it was taken off, and a skill goes alone.
+          const viewed = goesWith || !including ? undefined : offered
+          const sent = viewed ? onSend(...message, viewed) : onSend(...message)
           if (typeof sent === 'boolean') {
-            if (sent) clearSent(draft)
+            if (sent) clearSent(going, viewed)
             return
           }
           setSending(true)
           void sent.then(
             (went) => {
               setSending(false)
-              if (went) clearSent(draft)
+              if (went) clearSent(going, viewed)
             },
             () => setSending(false),
           )
@@ -531,19 +745,43 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
               removeAttachment(id)
               editor.current?.focus()
             }}
+            // Its button goes as it is tried again, so the draft is where to carry on from.
+            onRetry={uploads && ((file) => {
+              uploads.onRetry(file)
+              editor.current?.focus()
+            })}
           />
           <ComposerNote refusal={refusal} />
+          <ComposerFocusLine
+            focus={including ? offered : undefined}
+            onRemove={() => {
+              setDeclined(offered?.offer)
+              // Its button goes with it, so the draft is where to carry on from.
+              editor.current?.focus()
+            }}
+          />
+          {/* Said to a screen reader while it is off, as its line goes with its button. */}
+          <span role="status" className="sr-only">{offered && !including ? `The agent won’t see ${focusSpoken(offered)}` : ''}</span>
+          <ComposerDictationNotice id={dictatedId} notice={dictation.state.notice} />
         </div>
-        {/* What the draft holds besides its words, said as it changes: its pills are out of the
-            cursor's reach, so they are not come across by reading the draft. */}
+        {/* What the draft holds besides its words, and what the agent will see beside it, said as
+            they change: its pills are out of the cursor's reach, and the line over it further
+            still, so they are not come across by reading the draft. */}
         <span className="sr-only" role="status">
-          {[...pills.map(pillLabel), ...(attachments.length > 0 ? [`${attachments.length} ${attachments.length === 1 ? 'file' : 'files'} attached`] : [])].join(', ')}
+          {[
+            ...(including ? [`Agent sees ${focusSpoken(offered)}`] : []),
+            ...pills.map(pillLabel),
+            ...(attachments.length > 0 ? [attachmentsLabel(attachments)] : []),
+            ...waiting.flatMap(({ title, note, caution }) => (caution && note ? [`${title}: ${note}. Sending adds it anyway.`] : [])),
+          ].join(', ')}
         </span>
         <span id={removalHint} className="sr-only">Backspace at the start of the message removes what it holds, the last added first.</span>
+        {/* Said apart, as it is taken off another way: only once there is nothing else to delete. */}
+        <span id={focusHint} className="sr-only">Backspace in an empty message takes off what the agent sees.</span>
         <div
           ref={editorRef}
           data-expanded={expanded || undefined}
-          data-two-actions={(stop && showSend) || undefined}
+          data-two-actions={(stop && (showSend || showMic)) || undefined}
           className="composer relative"
         >
           <div className="composer-editor absolute overflow-clip">
@@ -556,13 +794,16 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
               // Enter sends, and Shift with it is a new line. Not while an IME is composing,
               // which the editor sees to.
               enterBehavior="submit"
-              readOnly={sending}
+              // Nor while dictating, which writes it meanwhile.
+              readOnly={sending || dictation.active}
               // What is being sent keeps the focus, to carry on from once it has gone: a field
               // that cannot be written in is otherwise one a browser takes the focus from.
               tabIndex={0}
               placeholder="Ask anything…"
+              data-dictating={dictation.active || undefined}
+              style={dictation.active && dictatingSays ? { '--composer-placeholder': JSON.stringify(dictatingSays) } as CSSProperties : undefined}
               aria-label="Message"
-              aria-describedby={pills.length > 0 ? removalHint : undefined}
+              aria-describedby={[pills.length > 0 && removalHint, including && focusHint, dictation.state.notice && dictatedId].filter(Boolean).join(' ') || undefined}
               // A phone's keyboard then labels its return key for sending, which Enter does.
               enterKeyHint="send"
               data-expanded={expanded || undefined}
@@ -585,12 +826,31 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
               }}
               onSubmit={() => formRef.current?.requestSubmit()}
               onBeforeEditorKeyDown={(event) => {
+                // While dictating, which leaves it read only, Escape stops, and Enter sends what is
+                // being said with the draft, as ever.
+                if (dictation.active && event.key === 'Escape') {
+                  event.preventDefault()
+                  return dictation.onStop()
+                }
+                if (dictation.active && event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  if (!event.repeat) formRef.current?.requestSubmit()
+                  return
+                }
                 // Before the key does anything, so that what is typed right after a key that
                 // moved the cursor is typed in the words.
                 keepInWords()
                 // What it types may open the + menu, once it is in the draft. With whatever else a
                 // keyboard needs for it, but not as a shortcut of the browser's or the app's.
                 about.current = event.metaKey || (event.ctrlKey && !event.altKey) ? 'shortcut' : event.key
+                // Backspace in a draft with nothing in it, not so much as a space, takes off what
+                // the viewer is looking at, as it would the last of the pills it holds. Pressed, not
+                // held: one held to clear the draft stops there. And not one an IME is given.
+                const plain = !event.repeat && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey
+                if (event.key === 'Backspace' && plain && including && attachments.length === 0 && documentLength(editor.current?.getDocument() ?? []) === 0) {
+                  event.preventDefault()
+                  return setDeclined(offered.offer)
+                }
                 // Enter held down sends once.
                 if (event.key === 'Enter' && !event.shiftKey && event.repeat) event.preventDefault()
               }}
@@ -620,11 +880,12 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
           <div
             ref={measureRef}
             aria-hidden="true"
-            className={`${DRAFT_TEXT} pointer-events-none invisible absolute top-[11px] right-[var(--composer-end)] left-[var(--composer-start)]`}
+            className={`${DRAFT_TEXT} pointer-events-none invisible absolute top-[10px] right-[var(--composer-end)] left-[var(--composer-start)]`}
           >
             <ComposerDraftCopy draft={draft} />
           </div>
           <ComposerPillTooltip field={fieldRef} draft={draft} />
+          <ComposerWaveform active={dictation.state.status === 'listening'} heard={dictation.said} />
           <div className="absolute bottom-1.5 left-1.5 flex">
             <ComposerAddMenu
               anchorRef={formRef}
@@ -640,7 +901,22 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
             />
           </div>
           <div className="absolute right-1.5 bottom-1.5 flex items-center gap-1">
-            {hasSlot && <div ref={slotRef} className="flex min-w-0">{endSlot}</div>}
+            {hasSlot && (
+              <div ref={slotRef} className="flex min-w-0 items-center gap-1">
+                {endSlot}
+              </div>
+            )}
+            {showMic && (
+              <ComposerDictationButton
+                status={dictation.state.status}
+                disabled={dictation.disabled}
+                onToggle={dictation.onToggle}
+                onStop={dictation.onStop}
+                // Send's look where it stands for it; before Stop it steps back, as Send does beside it.
+                variant={stop ? 'ghost' : 'secondary'}
+                className={`${COMPOSER_BUTTON} ${swapped ? 'composer-swap-in' : ''}`}
+              />
+            )}
             {stop && (
               <Button
                 // Beside Send it steps back, so Enter's button is the one that stands out.
@@ -662,13 +938,13 @@ export const Composer = ({ onSend, initialDraft, commands = [], commandsLoading,
                 className={COMPOSER_BUTTON}
               />
             )}
-            {showSend && (
+            {!showMic && showSend && (
               <Button
                 type="submit"
                 icon={<ArrowUp02Icon weight="bold" />}
                 aria-label="Send"
                 disabled={!canSend}
-                className={COMPOSER_BUTTON}
+                className={`${COMPOSER_BUTTON} ${swapped && dictation.supported ? 'composer-swap-in' : ''}`}
               />
             )}
           </div>

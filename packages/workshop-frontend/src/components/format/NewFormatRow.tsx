@@ -3,6 +3,7 @@
 
 import { FormatGlyph } from './FormatVisuals'
 import { useOutputFormats } from './useOutputFormats'
+import { serverText } from '../../serverText'
 
 export default function NewFormatRow({ label = 'Start with' }: { label?: string }) {
   const { formats, creating, create } = useOutputFormats()
@@ -21,7 +22,7 @@ export default function NewFormatRow({ label = 'Start with' }: { label?: string 
             type="button"
             disabled={creating !== null}
             onClick={() => create(format)}
-            title={format.description || undefined}
+            title={format.description ? serverText(format.description) : undefined}
             className="press flex cursor-pointer items-center gap-2 rounded-full border border-kumo-line bg-kumo-base px-3.5 py-2 text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-default transition-colors duration-150 ease-out hover:bg-kumo-tint disabled:cursor-default disabled:opacity-60"
           >
             <FormatGlyph
@@ -29,7 +30,7 @@ export default function NewFormatRow({ label = 'Start with' }: { label?: string 
               size="md"
               className={creating === format.blueprintId ? 'animate-pulse' : 'text-kumo-subtle'}
             />
-            {creating === format.blueprintId ? `Creating…` : `New ${format.output.noun}`}
+            {creating === format.blueprintId ? `Creating…` : `New ${serverText(format.output.noun)}`}
           </button>
         ))}
       </div>

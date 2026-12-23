@@ -94,6 +94,7 @@ const EXPECTED: Record<string, ExpectedArea> = {
       "VITE_DEV_PASSWORD",
       "VITE_DEV_USERNAME",
       "VITE_FRONTEND_ERROR_REPORTING",
+      "VITE_UI_LOCALES",
     ],
     injected: ["NODE_ENV"],
   },
@@ -107,6 +108,11 @@ const EXPECTED: Record<string, ExpectedArea> = {
       "VITE_FRONTEND_ERROR_REPORTING",
     ],
     injected: ["NODE_ENV"],
+  },
+  // `src/report.ts` is a CLI run by hand (`pnpm --filter @gadgets/ui-locale report`), never a task;
+  // pnpm sets INIT_CWD to the directory the caller typed the command in.
+  "packages/ui-locale": {
+    external: ["INIT_CWD"],
   },
   // `vitest.config.ts` forwards FAST_CHECK_SEED into workerd for the property suites; the `test`
   // task declares it, as every generated test task does.
@@ -134,13 +140,13 @@ const EXPECTED: Record<string, ExpectedArea> = {
       "TESTS_WITH_TIMEOUT_MAX_SECONDS", "VITE_FRONTEND_ERROR_REPORTING",
     ],
     external: [
-      "CF_ACCESS_AUD", "CF_ACCESS_ISS", "CF_AI_GATEWAY", "CF_AI_GATEWAY_ACCOUNT_ID",
+      "ADMINS", "CF_ACCESS_AUD", "CF_ACCESS_ISS", "CF_AI_GATEWAY", "CF_AI_GATEWAY_ACCOUNT_ID",
       "CF_AI_GATEWAY_API_TOKEN", "CF_AI_GATEWAY_PROVIDERS", "CF_AI_GATEWAY_USE_BINDING",
       "CI_COMMIT_SHA", "CI_PIPELINE_IID", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
       "CLOUDFLARE_OS_DEPLOYMENT", "GITHUB_REPOSITORY", "GITHUB_TOKEN", "PREVIEW_ADMIN_CONFIG_SEED", "PREVIEW_ADMINS",
       "PREVIEW_FLAGSHIP_APP_ID",
       "PREVIEW_GITHUB_CLIENT_ID", "PREVIEW_GITHUB_CLIENT_SECRET", "PREVIEW_NAME", "PREVIEW_PR_NUMBER",
-      "PREVIEW_WORKERS_DEV_HOST", "PREVIEW_WRANGLER", "VITE_BACKEND_HOST",
+      "PREVIEW_WORKERS_DEV_HOST", "PREVIEW_WRANGLER", "SUPER_ADMINS", "VITE_BACKEND_HOST",
       // Read by `vp/concurrency.ts` in the wrapper before `vp` starts, never inside a task.
       "VP_RUN_CONCURRENCY_LIMIT",
     ],

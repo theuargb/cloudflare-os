@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintPublicInfo, BlueprintSource, BlueprintUserSummary, GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { narrowList } from '@gadgets/ui'
 import { recentlyAdded, templateList, templatesByType } from './templateList'
-import { templateNeeds, templateSearchText, templatesOf, templateTypes, type Template } from './templates'
+import { templateHold, templateNeeds, templateSearchText, templatesOf, templateTypes, withServices, type Template } from './templates'
 
 const DOCUMENT: BlueprintOutput = { id: 'document', noun: 'Document', plural: 'Documents', icon: 'fileText' }
 
@@ -130,9 +130,41 @@ describe('templatesOf', () => {
     expect(stars).toEqual(['a', 'b'])
   })
 
+  it('says what the viewer has of one that is theirs: its workspace while that is there, else only their account', () => {
+    const { templates } = templatesOf({
+      featured: [info('a', 'Tip jar')],
+      library: [
+        { id: 'c', metadata: metadata('Planner'), addedAt: new Date(), uploaded: true },
+        { id: 'e', metadata: metadata('Saved'), addedAt: new Date(), uploaded: false },
+      ],
+      own: [
+        summary('b', 'Standup', { type: 'deletedWorkspace' }),
+        summary('d', 'Counter', { type: 'workspace', workspaceId: 'notes', workspaceTitle: 'Notes' }),
+      ],
+      vendors: [],
+    })
+    expect(templates.map((each) => [each.id, templateHold(each)])).toEqual([
+      ['a', undefined],
+      ['c', { kind: 'uploaded' }],
+      // Saved from someone else's link: theirs, not the viewer's.
+      ['e', undefined],
+      ['b', { kind: 'orphaned' }],
+      ['d', { kind: 'workspace', workspaceId: 'notes' }],
+    ])
+    // Which is the one to take out of the library again, not to delete.
+    expect(templates.flatMap(({ id, saved }) => (saved ? [id] : []))).toEqual(['e'])
+  })
+
   it('names the services its bindings are to as the deployment does', () => {
     const vendors = [{ id: 'jira', description: { displayName: 'Jira Cloud', logo: { url: '/jira.svg' } } }] as unknown as GatekeeperVendorInfo[]
     const { templates: [made] } = templatesOf({ featured: [{ ...info('a', 'Board'), metadata: metadata('Board', { bindings: { JIRA: service('Jira'), OTHER: service('Other') } }) }], library: [], own: [], vendors })
     expect(made.services).toEqual({ JIRA: { name: 'Jira Cloud', logoUrl: '/jira.svg', color: undefined } })
+  })
+
+  it('names those of one that is not listed too, as one whose link was shared, logo and all', () => {
+    const vendors = [{ id: 'jira', description: { displayName: 'Jira Cloud', logo: { url: '/jira.svg' } } }] as unknown as GatekeeperVendorInfo[]
+    const shared = { ...info('s', 'Sprint board'), metadata: metadata('Sprint board', { bindings: { JIRA: service('Jira') } }) }
+    expect(templateNeeds(withServices(shared, vendors)).map(({ name, logoUrl }) => [name, logoUrl])).toEqual([['Jira Cloud', '/jira.svg']])
+    expect(withServices(shared, [])).toBe(shared)
   })
 })

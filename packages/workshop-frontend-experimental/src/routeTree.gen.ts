@@ -15,6 +15,7 @@ import { Route as SignupRouteImport } from './routes/signup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppAutomationsRouteImport } from './routes/_app/automations'
 import { Route as AppConnectionsRouteImport } from './routes/_app/connections'
+import { Route as AppFeedbackRouteImport } from './routes/_app/feedback'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppWorkspacesRouteImport } from './routes/_app/workspaces'
 import { Route as BlueprintTemplateIdRouteImport } from './routes/blueprint.$templateId'
@@ -24,8 +25,10 @@ import { Route as MockIndexRouteImport } from './routes/mock.index'
 import { Route as MockScenarioRouteImport } from './routes/mock.$scenario'
 import { Route as AppAppItemIdRouteImport } from './routes/_app/app.$itemId'
 import { Route as AppAppsAppIdRouteImport } from './routes/_app/apps.$appId'
+import { Route as AppGadgetUrlIdRouteImport } from './routes/_app/gadget.$urlId'
 import { Route as AppLibraryIndexRouteImport } from './routes/_app/library.index'
 import { Route as AppLibraryItemIdRouteImport } from './routes/_app/library.$itemId'
+import { Route as AppWorkspaceWorkspaceIdRouteImport } from './routes/_app/workspace.$workspaceId'
 import { Route as AppAppItemIdSettingsRouteImport } from './routes/_app/app.$itemId_.settings'
 import { Route as AppAppsAppIdSplatRouteImport } from './routes/_app/apps.$appId.$'
 import { Route as AppLibraryTemplatesIndexRouteImport } from './routes/_app/library.templates.index'
@@ -63,6 +66,11 @@ const AppAutomationsRoute = AppAutomationsRouteImport.update({
 const AppConnectionsRoute = AppConnectionsRouteImport.update({
   id: '/connections',
   path: '/connections',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppFeedbackRoute = AppFeedbackRouteImport.update({
+  id: '/feedback',
+  path: '/feedback',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSettingsRoute = AppSettingsRouteImport.update({
@@ -110,6 +118,11 @@ const AppAppsAppIdRoute = AppAppsAppIdRouteImport.update({
   path: '/apps/$appId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppGadgetUrlIdRoute = AppGadgetUrlIdRouteImport.update({
+  id: '/gadget/$urlId',
+  path: '/gadget/$urlId',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppLibraryIndexRoute = AppLibraryIndexRouteImport.update({
   id: '/library/',
   path: '/library/',
@@ -118,6 +131,11 @@ const AppLibraryIndexRoute = AppLibraryIndexRouteImport.update({
 const AppLibraryItemIdRoute = AppLibraryItemIdRouteImport.update({
   id: '/library/$itemId',
   path: '/library/$itemId',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppWorkspaceWorkspaceIdRoute = AppWorkspaceWorkspaceIdRouteImport.update({
+  id: '/workspace/$workspaceId',
+  path: '/workspace/$workspaceId',
   getParentRoute: () => AppRoute,
 } as any)
 const AppAppItemIdSettingsRoute = AppAppItemIdSettingsRouteImport.update({
@@ -144,33 +162,33 @@ const AppLibraryTemplatesTemplateIdRoute =
   } as any)
 const AppWorkspaceWorkspaceIdIndexRoute =
   AppWorkspaceWorkspaceIdIndexRouteImport.update({
-    id: '/workspace/$workspaceId/',
-    path: '/workspace/$workspaceId/',
-    getParentRoute: () => AppRoute,
+    id: '/',
+    path: '/',
+    getParentRoute: () => AppWorkspaceWorkspaceIdRoute,
   } as any)
 const AppWorkspaceWorkspaceIdNewRoute =
   AppWorkspaceWorkspaceIdNewRouteImport.update({
-    id: '/workspace/$workspaceId/new',
-    path: '/workspace/$workspaceId/new',
-    getParentRoute: () => AppRoute,
+    id: '/new',
+    path: '/new',
+    getParentRoute: () => AppWorkspaceWorkspaceIdRoute,
   } as any)
 const AppWorkspaceWorkspaceIdAgentAgentKeyRoute =
   AppWorkspaceWorkspaceIdAgentAgentKeyRouteImport.update({
-    id: '/workspace/$workspaceId/agent/$agentKey',
-    path: '/workspace/$workspaceId/agent/$agentKey',
-    getParentRoute: () => AppRoute,
+    id: '/agent/$agentKey',
+    path: '/agent/$agentKey',
+    getParentRoute: () => AppWorkspaceWorkspaceIdRoute,
   } as any)
 const AppWorkspaceWorkspaceIdChatChatIdRoute =
   AppWorkspaceWorkspaceIdChatChatIdRouteImport.update({
-    id: '/workspace/$workspaceId/chat/$chatId',
-    path: '/workspace/$workspaceId/chat/$chatId',
-    getParentRoute: () => AppRoute,
+    id: '/chat/$chatId',
+    path: '/chat/$chatId',
+    getParentRoute: () => AppWorkspaceWorkspaceIdRoute,
   } as any)
 const AppWorkspaceWorkspaceIdChatChatIdSettingsRoute =
   AppWorkspaceWorkspaceIdChatChatIdSettingsRouteImport.update({
-    id: '/workspace/$workspaceId/chat/$chatId_/settings',
-    path: '/workspace/$workspaceId/chat/$chatId/settings',
-    getParentRoute: () => AppRoute,
+    id: '/chat/$chatId_/settings',
+    path: '/chat/$chatId/settings',
+    getParentRoute: () => AppWorkspaceWorkspaceIdRoute,
   } as any)
 
 export interface FileRoutesByFullPath {
@@ -179,6 +197,7 @@ export interface FileRoutesByFullPath {
   '/signup': typeof SignupRoute
   '/automations': typeof AppAutomationsRoute
   '/connections': typeof AppConnectionsRoute
+  '/feedback': typeof AppFeedbackRoute
   '/settings': typeof AppSettingsRoute
   '/workspaces': typeof AppWorkspacesRoute
   '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
@@ -188,7 +207,9 @@ export interface FileRoutesByFullPath {
   '/mock/': typeof MockIndexRoute
   '/app/$itemId': typeof AppAppItemIdRoute
   '/apps/$appId': typeof AppAppsAppIdRouteWithChildren
+  '/gadget/$urlId': typeof AppGadgetUrlIdRoute
   '/library/$itemId': typeof AppLibraryItemIdRoute
+  '/workspace/$workspaceId': typeof AppWorkspaceWorkspaceIdRouteWithChildren
   '/library/': typeof AppLibraryIndexRoute
   '/app/$itemId/settings': typeof AppAppItemIdSettingsRoute
   '/apps/$appId/$': typeof AppAppsAppIdSplatRoute
@@ -205,6 +226,7 @@ export interface FileRoutesByTo {
   '/signup': typeof SignupRoute
   '/automations': typeof AppAutomationsRoute
   '/connections': typeof AppConnectionsRoute
+  '/feedback': typeof AppFeedbackRoute
   '/settings': typeof AppSettingsRoute
   '/workspaces': typeof AppWorkspacesRoute
   '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
@@ -215,6 +237,7 @@ export interface FileRoutesByTo {
   '/mock': typeof MockIndexRoute
   '/app/$itemId': typeof AppAppItemIdRoute
   '/apps/$appId': typeof AppAppsAppIdRouteWithChildren
+  '/gadget/$urlId': typeof AppGadgetUrlIdRoute
   '/library/$itemId': typeof AppLibraryItemIdRoute
   '/library': typeof AppLibraryIndexRoute
   '/app/$itemId/settings': typeof AppAppItemIdSettingsRoute
@@ -234,6 +257,7 @@ export interface FileRoutesById {
   '/signup': typeof SignupRoute
   '/_app/automations': typeof AppAutomationsRoute
   '/_app/connections': typeof AppConnectionsRoute
+  '/_app/feedback': typeof AppFeedbackRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_app/workspaces': typeof AppWorkspacesRoute
   '/blueprint/$templateId': typeof BlueprintTemplateIdRoute
@@ -244,7 +268,9 @@ export interface FileRoutesById {
   '/mock/': typeof MockIndexRoute
   '/_app/app/$itemId': typeof AppAppItemIdRoute
   '/_app/apps/$appId': typeof AppAppsAppIdRouteWithChildren
+  '/_app/gadget/$urlId': typeof AppGadgetUrlIdRoute
   '/_app/library/$itemId': typeof AppLibraryItemIdRoute
+  '/_app/workspace/$workspaceId': typeof AppWorkspaceWorkspaceIdRouteWithChildren
   '/_app/library/': typeof AppLibraryIndexRoute
   '/_app/app/$itemId_/settings': typeof AppAppItemIdSettingsRoute
   '/_app/apps/$appId/$': typeof AppAppsAppIdSplatRoute
@@ -264,6 +290,7 @@ export interface FileRouteTypes {
     | '/signup'
     | '/automations'
     | '/connections'
+    | '/feedback'
     | '/settings'
     | '/workspaces'
     | '/blueprint/$templateId'
@@ -273,7 +300,9 @@ export interface FileRouteTypes {
     | '/mock/'
     | '/app/$itemId'
     | '/apps/$appId'
+    | '/gadget/$urlId'
     | '/library/$itemId'
+    | '/workspace/$workspaceId'
     | '/library/'
     | '/app/$itemId/settings'
     | '/apps/$appId/$'
@@ -290,6 +319,7 @@ export interface FileRouteTypes {
     | '/signup'
     | '/automations'
     | '/connections'
+    | '/feedback'
     | '/settings'
     | '/workspaces'
     | '/blueprint/$templateId'
@@ -300,6 +330,7 @@ export interface FileRouteTypes {
     | '/mock'
     | '/app/$itemId'
     | '/apps/$appId'
+    | '/gadget/$urlId'
     | '/library/$itemId'
     | '/library'
     | '/app/$itemId/settings'
@@ -318,6 +349,7 @@ export interface FileRouteTypes {
     | '/signup'
     | '/_app/automations'
     | '/_app/connections'
+    | '/_app/feedback'
     | '/_app/settings'
     | '/_app/workspaces'
     | '/blueprint/$templateId'
@@ -328,7 +360,9 @@ export interface FileRouteTypes {
     | '/mock/'
     | '/_app/app/$itemId'
     | '/_app/apps/$appId'
+    | '/_app/gadget/$urlId'
     | '/_app/library/$itemId'
+    | '/_app/workspace/$workspaceId'
     | '/_app/library/'
     | '/_app/app/$itemId_/settings'
     | '/_app/apps/$appId/$'
@@ -396,6 +430,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppConnectionsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/feedback': {
+      id: '/_app/feedback'
+      path: '/feedback'
+      fullPath: '/feedback'
+      preLoaderRoute: typeof AppFeedbackRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/settings': {
       id: '/_app/settings'
       path: '/settings'
@@ -459,6 +500,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAppsAppIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/gadget/$urlId': {
+      id: '/_app/gadget/$urlId'
+      path: '/gadget/$urlId'
+      fullPath: '/gadget/$urlId'
+      preLoaderRoute: typeof AppGadgetUrlIdRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/library/': {
       id: '/_app/library/'
       path: '/library'
@@ -471,6 +519,13 @@ declare module '@tanstack/react-router' {
       path: '/library/$itemId'
       fullPath: '/library/$itemId'
       preLoaderRoute: typeof AppLibraryItemIdRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/workspace/$workspaceId': {
+      id: '/_app/workspace/$workspaceId'
+      path: '/workspace/$workspaceId'
+      fullPath: '/workspace/$workspaceId'
+      preLoaderRoute: typeof AppWorkspaceWorkspaceIdRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/app/$itemId_/settings': {
@@ -503,38 +558,38 @@ declare module '@tanstack/react-router' {
     }
     '/_app/workspace/$workspaceId/': {
       id: '/_app/workspace/$workspaceId/'
-      path: '/workspace/$workspaceId'
+      path: '/'
       fullPath: '/workspace/$workspaceId/'
       preLoaderRoute: typeof AppWorkspaceWorkspaceIdIndexRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppWorkspaceWorkspaceIdRoute
     }
     '/_app/workspace/$workspaceId/new': {
       id: '/_app/workspace/$workspaceId/new'
-      path: '/workspace/$workspaceId/new'
+      path: '/new'
       fullPath: '/workspace/$workspaceId/new'
       preLoaderRoute: typeof AppWorkspaceWorkspaceIdNewRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppWorkspaceWorkspaceIdRoute
     }
     '/_app/workspace/$workspaceId/agent/$agentKey': {
       id: '/_app/workspace/$workspaceId/agent/$agentKey'
-      path: '/workspace/$workspaceId/agent/$agentKey'
+      path: '/agent/$agentKey'
       fullPath: '/workspace/$workspaceId/agent/$agentKey'
       preLoaderRoute: typeof AppWorkspaceWorkspaceIdAgentAgentKeyRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppWorkspaceWorkspaceIdRoute
     }
     '/_app/workspace/$workspaceId/chat/$chatId': {
       id: '/_app/workspace/$workspaceId/chat/$chatId'
-      path: '/workspace/$workspaceId/chat/$chatId'
+      path: '/chat/$chatId'
       fullPath: '/workspace/$workspaceId/chat/$chatId'
       preLoaderRoute: typeof AppWorkspaceWorkspaceIdChatChatIdRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppWorkspaceWorkspaceIdRoute
     }
     '/_app/workspace/$workspaceId/chat/$chatId_/settings': {
       id: '/_app/workspace/$workspaceId/chat/$chatId_/settings'
-      path: '/workspace/$workspaceId/chat/$chatId/settings'
+      path: '/chat/$chatId/settings'
       fullPath: '/workspace/$workspaceId/chat/$chatId/settings'
       preLoaderRoute: typeof AppWorkspaceWorkspaceIdChatChatIdSettingsRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppWorkspaceWorkspaceIdRoute
     }
   }
 }
@@ -551,47 +606,65 @@ const AppAppsAppIdRouteWithChildren = AppAppsAppIdRoute._addFileChildren(
   AppAppsAppIdRouteChildren,
 )
 
-interface AppRouteChildren {
-  AppAutomationsRoute: typeof AppAutomationsRoute
-  AppConnectionsRoute: typeof AppConnectionsRoute
-  AppSettingsRoute: typeof AppSettingsRoute
-  AppWorkspacesRoute: typeof AppWorkspacesRoute
-  AppIndexRoute: typeof AppIndexRoute
-  AppAppItemIdRoute: typeof AppAppItemIdRoute
-  AppAppsAppIdRoute: typeof AppAppsAppIdRouteWithChildren
-  AppLibraryItemIdRoute: typeof AppLibraryItemIdRoute
-  AppLibraryIndexRoute: typeof AppLibraryIndexRoute
-  AppAppItemIdSettingsRoute: typeof AppAppItemIdSettingsRoute
-  AppLibraryTemplatesTemplateIdRoute: typeof AppLibraryTemplatesTemplateIdRoute
+interface AppWorkspaceWorkspaceIdRouteChildren {
   AppWorkspaceWorkspaceIdNewRoute: typeof AppWorkspaceWorkspaceIdNewRoute
-  AppLibraryTemplatesIndexRoute: typeof AppLibraryTemplatesIndexRoute
   AppWorkspaceWorkspaceIdIndexRoute: typeof AppWorkspaceWorkspaceIdIndexRoute
   AppWorkspaceWorkspaceIdAgentAgentKeyRoute: typeof AppWorkspaceWorkspaceIdAgentAgentKeyRoute
   AppWorkspaceWorkspaceIdChatChatIdRoute: typeof AppWorkspaceWorkspaceIdChatChatIdRoute
   AppWorkspaceWorkspaceIdChatChatIdSettingsRoute: typeof AppWorkspaceWorkspaceIdChatChatIdSettingsRoute
 }
 
+const AppWorkspaceWorkspaceIdRouteChildren: AppWorkspaceWorkspaceIdRouteChildren =
+  {
+    AppWorkspaceWorkspaceIdNewRoute: AppWorkspaceWorkspaceIdNewRoute,
+    AppWorkspaceWorkspaceIdIndexRoute: AppWorkspaceWorkspaceIdIndexRoute,
+    AppWorkspaceWorkspaceIdAgentAgentKeyRoute:
+      AppWorkspaceWorkspaceIdAgentAgentKeyRoute,
+    AppWorkspaceWorkspaceIdChatChatIdRoute:
+      AppWorkspaceWorkspaceIdChatChatIdRoute,
+    AppWorkspaceWorkspaceIdChatChatIdSettingsRoute:
+      AppWorkspaceWorkspaceIdChatChatIdSettingsRoute,
+  }
+
+const AppWorkspaceWorkspaceIdRouteWithChildren =
+  AppWorkspaceWorkspaceIdRoute._addFileChildren(
+    AppWorkspaceWorkspaceIdRouteChildren,
+  )
+
+interface AppRouteChildren {
+  AppAutomationsRoute: typeof AppAutomationsRoute
+  AppConnectionsRoute: typeof AppConnectionsRoute
+  AppFeedbackRoute: typeof AppFeedbackRoute
+  AppSettingsRoute: typeof AppSettingsRoute
+  AppWorkspacesRoute: typeof AppWorkspacesRoute
+  AppIndexRoute: typeof AppIndexRoute
+  AppAppItemIdRoute: typeof AppAppItemIdRoute
+  AppAppsAppIdRoute: typeof AppAppsAppIdRouteWithChildren
+  AppGadgetUrlIdRoute: typeof AppGadgetUrlIdRoute
+  AppLibraryItemIdRoute: typeof AppLibraryItemIdRoute
+  AppWorkspaceWorkspaceIdRoute: typeof AppWorkspaceWorkspaceIdRouteWithChildren
+  AppLibraryIndexRoute: typeof AppLibraryIndexRoute
+  AppAppItemIdSettingsRoute: typeof AppAppItemIdSettingsRoute
+  AppLibraryTemplatesTemplateIdRoute: typeof AppLibraryTemplatesTemplateIdRoute
+  AppLibraryTemplatesIndexRoute: typeof AppLibraryTemplatesIndexRoute
+}
+
 const AppRouteChildren: AppRouteChildren = {
   AppAutomationsRoute: AppAutomationsRoute,
   AppConnectionsRoute: AppConnectionsRoute,
+  AppFeedbackRoute: AppFeedbackRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppWorkspacesRoute: AppWorkspacesRoute,
   AppIndexRoute: AppIndexRoute,
   AppAppItemIdRoute: AppAppItemIdRoute,
   AppAppsAppIdRoute: AppAppsAppIdRouteWithChildren,
+  AppGadgetUrlIdRoute: AppGadgetUrlIdRoute,
   AppLibraryItemIdRoute: AppLibraryItemIdRoute,
+  AppWorkspaceWorkspaceIdRoute: AppWorkspaceWorkspaceIdRouteWithChildren,
   AppLibraryIndexRoute: AppLibraryIndexRoute,
   AppAppItemIdSettingsRoute: AppAppItemIdSettingsRoute,
   AppLibraryTemplatesTemplateIdRoute: AppLibraryTemplatesTemplateIdRoute,
-  AppWorkspaceWorkspaceIdNewRoute: AppWorkspaceWorkspaceIdNewRoute,
   AppLibraryTemplatesIndexRoute: AppLibraryTemplatesIndexRoute,
-  AppWorkspaceWorkspaceIdIndexRoute: AppWorkspaceWorkspaceIdIndexRoute,
-  AppWorkspaceWorkspaceIdAgentAgentKeyRoute:
-    AppWorkspaceWorkspaceIdAgentAgentKeyRoute,
-  AppWorkspaceWorkspaceIdChatChatIdRoute:
-    AppWorkspaceWorkspaceIdChatChatIdRoute,
-  AppWorkspaceWorkspaceIdChatChatIdSettingsRoute:
-    AppWorkspaceWorkspaceIdChatChatIdSettingsRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

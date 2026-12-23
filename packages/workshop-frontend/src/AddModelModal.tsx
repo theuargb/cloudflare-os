@@ -42,6 +42,7 @@ const API_TOKEN_PLACEHOLDERS: Record<AiModelProvider, string> = {
   ollama: '(optional)',
   // Never shown: Auto Router's one model is the deployment's (see AiGatewayInfo.enabledProviders).
   'cloudflare-auto-router': '',
+  semantyka: 'Ключ API Семантики',
 }
 
 // Providers whose client can send no API key at all, so a proxy that extra headers authenticate
@@ -88,12 +89,15 @@ function buildOptions(gatewayMode: boolean, enabledProviders: Set<string> | null
   for (const provider of providerOrder) {
     // Auto Router's one model is the deployment's; it runs only through a gateway.
     if (provider === 'cloudflare-auto-router') continue
+    // Semantyka models run on the deployment's endpoint with its key, so only a gateway
+    // deployment, whose catalog lists them, offers them; a user's own credentials would be ignored.
+    if (provider === 'semantyka' && !gatewayMode) continue
     if (enabledProviders && !enabledProviders.has(provider)) continue
 
     // In gateway mode, suggested models are already built-in, so don't list them.
     if (!gatewayMode) {
       for (const [modelId, model] of Object.entries(SUGGESTED_MODELS[provider])) {
-        if (model.hidden || (chatModelsOnly && model.kind === 'decision')) continue
+        if (model.hidden || (chatModelsOnly && model.kind !== undefined && model.kind !== 'language')) continue
         options.push({
           value: encodeSelection(provider, modelId),
           label: model.name,
@@ -206,6 +210,8 @@ export default function AddModelModal({ visible, onCancel, onSuccess, authentica
       // The caller lists only language models, so a decision model saved here would never show up there.
       else if (chatModelsOnly && modelKind(selection.provider, modelId.trim()) === 'decision') {
         newErrors.modelId = "This is a decision model, which can't chat. Add it from AI Providers instead."
+      } else if (chatModelsOnly && modelKind(selection.provider, modelId.trim()) === 'extraction') {
+        newErrors.modelId = "This is an extraction model, which can't chat. Add it from AI Providers instead."
       }
       if (!displayName.trim()) newErrors.displayName = 'Please enter a display name'
     }

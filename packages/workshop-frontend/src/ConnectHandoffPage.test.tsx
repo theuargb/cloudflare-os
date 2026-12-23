@@ -20,6 +20,9 @@ vi.mock('./useAuth', () => ({
     isLoading: testState.isLoading,
     login: vi.fn<(token: string) => void>(),
     logout: vi.fn<() => void>(),
+    accessFirstSignIn: null,
+    createAccessAccount: vi.fn<() => void>(),
+    linkAccessAccount: vi.fn<(username: string, password: string) => Promise<void>>(),
   })),
 }))
 

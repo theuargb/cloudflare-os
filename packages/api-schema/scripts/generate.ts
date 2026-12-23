@@ -12,6 +12,10 @@
 // `@gadgets/api-schema#generate` task, which the CLI's `build` and `test` and the integration tests
 // depend on, the CLI's and the integration tests' direct `test:run`, and the `cf-os` bin.
 //
+// It also writes the declarations of the admin connection's binding, `AdminBinding` in api.ts and
+// what it reaches, to `packages/workshop-backend/src/generated/admin-binding.txt`, which the backend
+// serves an agent as that binding's types; `build:worker` and `test:run` there generate it first.
+//
 // It does the same for each gatekeeper app UI: a gatekeeper whose management app's capability (the
 // `ui` of `getGatekeeperApp(<vendor>)`) has a declared interface exports it as `AppApi` from its
 // `src/app-api.ts` (`export type { ContextApi as AppApi } from "./context-types.ts"`), and this
@@ -59,6 +63,12 @@ export const API_SOURCE: ExtractOptions = {
   constants: ["SERVICE_SALT"],
 };
 
+/** The admin connection's binding: the Admin API's reads (see `AdminBinding` in api.ts). */
+export const ADMIN_BINDING_SOURCE: ExtractOptions = { ...API_SOURCE, entryName: "AdminBinding" };
+
+/** Where the backend reads the admin binding's declarations from, from the repository root. */
+export const ADMIN_BINDING_PATH = "packages/workshop-backend/src/generated/admin-binding.txt";
+
 /** The service an agent (a Gatekeeper, a code-mode agent) holds a stub of. */
 export const AGENT_ROOT = "AuthenticatedApi";
 
@@ -66,7 +76,10 @@ export const AGENT_ROOT = "AuthenticatedApi";
  * Methods an agent never calls: it is handed an already-authenticated stub, so the ways to obtain
  * or change credentials are left out of its surface, with whatever only they reach.
  */
-export const AGENT_OMIT = ["authenticate", "authenticateFromCfAccess", "createAccount", "login", "changePassword"];
+export const AGENT_OMIT = [
+  "authenticate", "authenticateFromCfAccess", "createAccount", "login", "changePassword",
+  "linkAccessToPasswordAccount", "setPasswordSignIn", "setTemporaryPassword",
+];
 
 const DTS_HEADER =
   "Generated from packages/workshop-shared/src/api.ts by packages/api-schema/scripts/generate.ts -- do not edit.\n" +
@@ -128,9 +141,12 @@ const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 /**
  * Every generated file's path and contents, rendered from `schema` and the gatekeeper app UIs
- * `apps`: api-schema's, the apps', then the CLI's.
+ * `apps`: api-schema's, the apps', then the CLI's, then the admin binding's declarations from
+ * `adminBinding`, its schema, when given.
  */
-export function renderApiSchema(schema: Schema, apps: GatekeeperApp[] = []): GeneratedFile[] {
+export function renderApiSchema(
+  schema: Schema, apps: GatekeeperApp[] = [], adminBinding?: Schema,
+): GeneratedFile[] {
   const agent = { root: AGENT_ROOT, omit: AGENT_OMIT };
   const declarations = emitDeclarations(schema, { ...agent, header: DTS_HEADER });
   const fragments = Object.fromEntries(Object.entries(declarations.fragments)
@@ -154,6 +170,9 @@ export function renderApiSchema(schema: Schema, apps: GatekeeperApp[] = []): Gen
     ]),
     ...renderCliFiles(schema, { declarations: declarations.full, fragments, apps: appDeclarations }, cliApps)
       .map((file) => ({ path: `packages/api-cli/${file.path}`, contents: file.contents })),
+    ...(adminBinding
+      ? [{ path: ADMIN_BINDING_PATH, contents: emitDeclarations(adminBinding, { root: adminBinding.entry }).full }]
+      : []),
   ];
 }
 
@@ -241,7 +260,7 @@ export async function generateApiSchema(): Promise<string[]> {
     return extracted.schema;
   };
   const apps = findGatekeeperApps().map((app) => ({ ...app, schema: extract(app.source) }));
-  const files = renderApiSchema(extract(API_SOURCE), apps);
+  const files = renderApiSchema(extract(API_SOURCE), apps, extract(ADMIN_BINDING_SOURCE));
   const written = files.flatMap(({ path, contents }) => {
     const file = join(ROOT, path);
     if (existsSync(file) && readFileSync(file, "utf8") === contents) return [];

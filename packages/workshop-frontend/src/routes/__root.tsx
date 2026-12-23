@@ -1,6 +1,6 @@
 import { logRpcFailure } from '../rpcErrors'
 import { useState, useEffect } from 'react'
-import { createRootRoute, Outlet, useMatch, useRouterState } from '@tanstack/react-router'
+import { createRootRoute, Outlet, useMatch, useMatches } from '@tanstack/react-router'
 import { TooltipProvider, Toasty } from '@cloudflare/kumo'
 import { RpcStub } from 'capnweb'
 import { AuthenticatedApi } from '@gadgets/workshop-shared/api'
@@ -11,10 +11,15 @@ import { HANDOFF_PATH } from '../connectHandoff'
 import { FeatureFlagsProvider } from '../FeatureFlagsContext'
 import Header from '../components/Header'
 import AppShell from '../components/AppShell/AppShell'
+import { KeptGatekeeperApp, KeptGatekeeperAppProvider } from '../KeptGatekeeperApp'
+import TourHost from '../features/tour/TourHost'
+import ShellAppLayout from '../features/shell-app/ShellAppLayout'
+import { useShellApp } from '../features/shell-app/useShellApp'
 import LoginPage from '../LoginPage'
 import OnboardingWizard from '../OnboardingWizard'
 import AccountSelectionModal from '../components/billing/AccountSelectionModal'
 import { NotificationBridge } from '../features/notifications/NotificationBridge'
+import { ExpiredAccountsProvider } from '../components/ExpiredAccountsProvider'
 import { BrowserPushBridge } from '../features/notifications/BrowserPushBridge'
 import { UnreadStateBridge } from '../features/notifications/UnreadStateBridge'
 import {
@@ -23,6 +28,13 @@ import {
 } from '../features/native-app/DeviceSessionHandoff'
 import { NativeAppBridge } from '../features/native-app/NativeAppBridge'
 import { PageUpdateNotice } from '../features/stale-session/PageUpdateNotice'
+import { ReportFeedbackProvider } from '../features/feedback-reports/ReportFeedbackHost'
+import { useWorkspaceId } from '../workspaceUrlIds'
+import { hydrateUserPreferences, readUserPreference, seedUserPreferences } from '../features/user-preferences/userPreferences'
+import { readBootSnapshot, writeBootSnapshot } from '../features/boot-snapshot/bootSnapshot'
+import { UI_LOCALE_PREFERENCE } from '@gadgets/workshop-shared/api'
+import { followPreferredUiLocale } from '../uiLocale'
+import { VoiceCallProvider } from '../features/voice/VoiceCallProvider'
 
 export const Route = createRootRoute({
   component: RootComponent,
@@ -32,8 +44,14 @@ function RootComponent() {
   const rpcStub = useRpcStub()
   const connectionLost = useConnectionLost()
   const { isAuthenticated, authenticatedApi, isLoading, error, logout, login } = useAuth(rpcStub)
-  const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const workspace = useMatch({ from: '/workspace/$id', shouldThrow: false })
+  // The chrome follows the rendered leaf match, not `location`: the router moves `location` to the
+  // next URL while the previous route is still rendered (lazy chunk, loaders), so switching the
+  // chrome on `location` would re-parent that route outside its shell (e.g. the gatekeeper app
+  // route outside the KeptGatekeeperAppProvider when leaving for the workspace editor).
+  const pathname = useMatches({ select: (matches) => matches[matches.length - 1]?.pathname ?? "/" })
+  // The workspace its address names, once known (see workspaceUrlIds.ts).
+  const workspaceId = useWorkspaceId(
+    useMatch({ from: '/workspace/$id', shouldThrow: false })?.params.id)
 
   // Routes that don't require auth (public routes)
   const isSignup = pathname === '/signup'
@@ -47,8 +65,9 @@ function RootComponent() {
   // detail) feel native — sidebar and all — instead of floating on a bare page.
   const standalone = isSignup || isHandoff || (isBlueprint && !isAuthenticated)
 
-  // The workspace editor renders fullscreen (no app chrome). /gadget/ is the legacy URL, kept
-  // here so the chrome doesn't flash in during the redirect to /workspace/.
+  // The workspace editor renders fullscreen (no app chrome), as does a link to one gadget
+  // (/gadget/), which opens in it; a legacy /gadget/ workspace URL, too, so the chrome doesn't
+  // flash in during its redirect to /workspace/.
   const isWorkspaceEditor = pathname.startsWith('/workspace/') || pathname.startsWith('/gadget/')
 
   const handleLoginSuccess = () => {
@@ -131,15 +150,21 @@ function RootComponent() {
         <TooltipProvider>
           <Toasty>
             <UnreadStateBridge authenticatedApi={authenticatedApi}
-              scope={workspace ? {workspaceId: workspace.params.id} : 'summary'}>
+              scope={workspaceId !== undefined ? {workspaceId} : 'summary'}>
               <NotificationBridge authenticatedApi={authenticatedApi} />
               <BrowserPushBridge />
               <NativeAppBridge />
               <PageUpdateNotice />
-              <AuthenticatedShell
-                authenticatedApi={authenticatedApi}
-                isWorkspaceEditor={isWorkspaceEditor}
-              />
+              <ExpiredAccountsProvider authenticatedApi={authenticatedApi}>
+                <ReportFeedbackProvider>
+                  <VoiceCallProvider>
+                  <AuthenticatedShell
+                    authenticatedApi={authenticatedApi}
+                    isWorkspaceEditor={isWorkspaceEditor}
+                  />
+                  </VoiceCallProvider>
+                </ReportFeedbackProvider>
+              </ExpiredAccountsProvider>
             </UnreadStateBridge>
           </Toasty>
         </TooltipProvider>
@@ -160,17 +185,37 @@ function AuthenticatedShell({
   authenticatedApi: RpcStub<AuthenticatedApi>
   isWorkspaceEditor: boolean
 }) {
+  const shellApp = useShellApp()
+  // The previous visit's snapshot of this session paints the shell at once; the server answers refresh it.
+  const [snapshot] = useState(() => {
+    const stored = readBootSnapshot()
+    if (stored) {
+      seedUserPreferences(authenticatedApi, stored.preferences)
+      followPreferredUiLocale(readUserPreference(UI_LOCALE_PREFERENCE))
+    }
+    return stored
+  })
   // null = still checking, true = needs onboarding, false = onboarding done
-  const [onboardingNeeded, setOnboardingNeeded] = useState<boolean | null>(null)
+  const [onboardingNeeded, setOnboardingNeeded] = useState<boolean | null>(snapshot?.onboardingDone ? false : null)
 
   useEffect(() => {
     let cancelled = false
-    authenticatedApi.isOnboardingCompleted().then((completed) => {
-      if (!cancelled) setOnboardingNeeded(!completed)
-    }).catch((err) => {
-      logRpcFailure('Failed to check onboarding status:', err)
-      // If the check fails, skip onboarding to avoid blocking the user
-      if (!cancelled) setOnboardingNeeded(false)
+    const onboarding = authenticatedApi.isOnboardingCompleted().then(
+      (completed) => {
+        if (completed) writeBootSnapshot({ onboardingDone: true })
+        return !completed
+      },
+      (err: unknown) => {
+        logRpcFailure('Failed to check onboarding status:', err)
+        // If the check fails, skip onboarding to avoid blocking the user
+        return false
+      },
+    )
+    // The user's UI preferences load with it, so the shell's first paint already shows them.
+    void Promise.all([onboarding, hydrateUserPreferences(authenticatedApi)]).then(([needed, loaded]) => {
+      // A user who chose another language gets this page again in it.
+      if (loaded) followPreferredUiLocale(readUserPreference(UI_LOCALE_PREFERENCE))
+      if (!cancelled) setOnboardingNeeded(needed)
     })
     return () => { cancelled = true }
   }, [authenticatedApi])
@@ -189,21 +234,35 @@ function AuthenticatedShell({
     return <OnboardingWizard onComplete={() => setOnboardingNeeded(false)} />
   }
 
-  // Normal app shell. The workspace editor is rendered fullscreen (no chrome); everything else
-  // gets the persistent left-rail AppShell. Connection loss is surfaced by a chip in whichever of
-  // those two top bars is showing, never by a banner that reflows the page (see ReconnectingChip).
-  const fullscreen = isWorkspaceEditor
+  // A shell app owns the chrome: it fills the window and Workshop pages open over it (chats in a
+  // side panel). Otherwise the workspace editor renders fullscreen (no chrome) and everything else
+  // gets the persistent left-rail AppShell, with the kept gatekeeper app over its content area.
+  // Connection loss is surfaced by a chip in whichever top bar is showing (see ReconnectingChip).
+  if (shellApp) {
+    return (
+      <>
+        <AccountSelectionModal />
+        <ShellAppLayout app={shellApp} />
+      </>
+    )
+  }
   return (
     <>
       <AccountSelectionModal />
-      {fullscreen ? (
+      {isWorkspaceEditor ? (
         <main className="h-full min-h-0">
           <Outlet />
         </main>
       ) : (
-        <AppShell>
-          <Outlet />
-        </AppShell>
+        <KeptGatekeeperAppProvider>
+          <AppShell>
+            <div className="relative h-full min-h-0">
+              <Outlet />
+              <KeptGatekeeperApp />
+            </div>
+          </AppShell>
+          <TourHost />
+        </KeptGatekeeperAppProvider>
       )}
     </>
   )

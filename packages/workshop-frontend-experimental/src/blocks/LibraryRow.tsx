@@ -1,10 +1,15 @@
 import { useState, type ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
-import { EditableTitle, LIST_ACTION, LinkButton } from '@gadgets/ui'
-import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
-import { LibraryMoreMenu, type LibraryMoreActions } from './LibraryMoreMenu'
+import { EditableTitle, LinkButton } from '@gadgets/ui'
+import { ContextMenu } from '@/components/ContextMenu'
+import type { FormatIconName } from '@/components/FormatIcon'
+import { GadgetIcon } from '@/components/GadgetIcon'
+import { gadgetLookOf } from '@/components/gadgetLook'
+import type { GadgetLook } from '@/prefs/preferenceFields'
+import { LibraryMoreItems, LibraryMoreMenu, type LibraryMoreActions } from './LibraryMoreMenu'
+import { PinTrigger, type PinSource } from './pinDrag'
+import type { SidebarPinning } from './SidebarPinning'
 import { RowAction } from './RowAction'
-import { StarButton } from './StarButton'
 import { WaitingBadge } from './WaitingBadge'
 
 export type LibraryRowProps = {
@@ -13,6 +18,8 @@ export type LibraryRowProps = {
   detail?: string
   /** What it is drawn as, when its blueprint says; otherwise an app. */
   icon?: FormatIconName
+  /** How its icon is drawn, where the gadget says, over what `icon` gives it. */
+  look?: GadgetLook
   /** When it was, as the list it is in puts it. */
   time?: string
   starred: boolean
@@ -20,29 +27,34 @@ export type LibraryRowProps = {
   /** Its page, so that it can be opened in another tab. */
   href?: string
   onSelect: () => void
-  /** What else can be done to it from its more menu, for whoever may (`LibraryMoreMenu`). */
+  /** What else can be done to it from its more menu, for whoever may (`LibraryMoreItems`). */
   more?: LibraryMoreActions
   /** How many things it asks that wait on the user, which it says before when it was. */
   waiting?: number
+  /** Whether it is pinned to the sidebar, which a mark says, and the way to pin or unpin it there from its more menu. */
+  sidebar?: SidebarPinning
+  /** What dragging it to the sidebar pins (`appPinSource`): nothing, without it. */
+  pin?: Omit<PinSource, 'from'>
 }
 
 const ROW = 'flex min-w-0 flex-1 items-center gap-3 rounded-2xl py-3 pr-2.5 pl-3 text-left text-base'
 
 /**
  * One output on the Library page: what it is, its title over where it is from, and at the far end
- * how many of its asks wait on the user, if any, and when it was. Pointed at, more and its star
- * slide out at the end; a starred one keeps its star out. The star is last, so it stays where it
- * is as more slides out before it. Renamed from more, its title is typed where it is, and the row
- * opens nothing until that is done. On a narrow screen the line has room for less: more is left
- * out, which the output's own page has, and what waits takes the place of when it was.
+ * how many of its asks wait on the user, if any, and when it was. Pointed at or focused (and on
+ * touch screens), its more button slides out at the end; right-clicked or long-pressed, it opens
+ * the same menu (`LibraryMoreItems`). Renamed from there, its title is typed where it is, and the
+ * row opens nothing until that is done. On a narrow screen the line has room for less: what waits
+ * takes the place of when it was.
  */
-export const LibraryRow = ({ title, detail, icon, time, starred, onStarredChange, href, onSelect, more, waiting = 0 }: LibraryRowProps) => {
+export const LibraryRow = ({ title, detail, icon, look, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryRowProps) => {
   const [renaming, setRenaming] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const { onRename } = more ?? {}
   const content = (name: ReactNode) => (
     <>
-      <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-kumo-fill text-kumo-subtle">
-        <FormatIcon name={icon} className="size-5" />
+      <span data-pin-icon className="grid size-10 shrink-0 place-items-center rounded-xl bg-kumo-fill text-kumo-subtle">
+        <GadgetIcon {...gadgetLookOf(look, icon)} className="size-5" />
       </span>
       <span className="min-w-0 flex-1 leading-snug">
         {name}
@@ -54,8 +66,10 @@ export const LibraryRow = ({ title, detail, icon, time, starred, onStarredChange
     </>
   )
 
-  return (
-    <div className="group relative flex items-center rounded-2xl pr-1.5 hover:bg-kumo-contrast/5 has-focus-visible:bg-kumo-contrast/5 has-data-popup-open:bg-kumo-contrast/5">
+  const menuItems = { href, ...more, onRename: onRename && (() => setRenaming(true)), sidebar, star: { starred, onStarredChange } }
+
+  const row = (
+    <div className="group relative flex items-center rounded-2xl pr-1.5 [-webkit-touch-callout:none] hover:bg-kumo-contrast/5 has-focus-visible:bg-kumo-contrast/5 data-popup-open:bg-kumo-contrast/5 has-data-popup-open:bg-kumo-contrast/5">
       {renaming && onRename ? (
         <div className={ROW}>
           {content(
@@ -64,34 +78,29 @@ export const LibraryRow = ({ title, detail, icon, time, starred, onStarredChange
           )}
         </div>
       ) : (
-        <LinkButton
-          href={href}
-          onClick={onSelect}
-          // The whole row opens the output, apart from the buttons over it.
-          className={cn(ROW, "after:absolute after:inset-0 after:content-['']")}
-        >
-          {content(<span className="block truncate font-medium text-kumo-default">{title}</span>)}
-        </LinkButton>
+        <PinTrigger source={pin}>
+          <LinkButton
+            href={href}
+            onClick={onSelect}
+            data-result
+            // The whole row opens the output, apart from the more button over it.
+            className={cn(ROW, "outline-none after:absolute after:inset-0 after:content-['']")}
+          >
+            {content(<span className="block truncate font-medium text-kumo-default">{title}</span>)}
+          </LinkButton>
+        </PinTrigger>
       )}
       {!renaming && (
-        <span className="contents max-md:hidden">
-          <RowAction>
-            <span className="relative flex">
-              <LibraryMoreMenu
-                title={title}
-                href={href}
-                onOpen={onSelect}
-                {...more}
-                onRename={onRename && (() => setRenaming(true))}
-                triggerClassName={LIST_ACTION}
-              />
-            </span>
-          </RowAction>
-        </span>
+        <RowAction>
+          <LibraryMoreMenu title={title} triggerClassName="relative" {...menuItems} />
+        </RowAction>
       )}
-      <RowAction shown={starred}>
-        <StarButton title={title} starred={starred} onStarredChange={onStarredChange} className="relative" />
-      </RowAction>
     </div>
+  )
+  return (
+    // Not while it is being renamed, when a right-click is the field's own.
+    <ContextMenu trigger={row} aria-label={`${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !renaming)}>
+      <LibraryMoreItems {...menuItems} />
+    </ContextMenu>
   )
 }

@@ -12,7 +12,12 @@ export type CloudflareOSNative = {
   loginReady: () => void
   returnToInstalls: () => void
   notifications?: NativeNotificationBridge
-  authentication?: { open: (id: string, url: string) => void; close: (id: string) => void }
+  authentication?: {
+    open: (id: string, url: string) => void
+    close: (id: string) => void
+    /** Desktop shells: their loopback return `http://127.0.0.1:<port>/authpopup`. Absent: the app-owned HTTPS callback. */
+    callback?: string
+  }
   /** Optional desktop/mobile badge sink. Counts are instance-scoped, not local increments. */
   unreadStateChanged?: (state: {unreadMessageCount: number}) => void
   /** Explicit logout; transport loss is not session termination. */

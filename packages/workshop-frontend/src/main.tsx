@@ -1,10 +1,11 @@
-import { StrictMode, useState, useEffect } from 'react'
+import { StrictMode, useCallback, useState, useEffect } from 'react'
+import { useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from '@tanstack/react-router'
 import { RpcPromise, RpcStub, newWebSocketRpcSession } from 'capnweb'
 import { PublicApi, ServerConfig } from '@gadgets/workshop-shared/api'
 import { RpcContext } from './RpcContext'
-import { ServerConfigContext, ServerConfigErrorContext } from './ServerConfigContext'
+import { ServerConfigContext, ServerConfigErrorContext, ServerConfigRefreshContext } from './ServerConfigContext'
 import { ThemeProvider } from './ThemeContext'
 import { createRouter } from './router'
 import AnnouncementBanner from './components/AnnouncementBanner'
@@ -15,6 +16,7 @@ import { installWorkshopErrorReporting, reportIssue } from './errorReporting'
 import { applySiteFavicon, cacheBustSiteLogoUrl } from './siteLogoUtils'
 import { getBackendHost } from './connectHandoff';
 import { useStaleBackendReconnect } from './features/stale-session/useStaleBackendReconnect'
+import { readStoredServerConfig, writeStoredServerConfig } from './features/boot-snapshot/bootSnapshot'
 
 // ---------------------------------------------------------------------------
 // Dev auto-login: if VITE_DEV_AUTO_LOGIN=true, automatically create/login
@@ -183,13 +185,32 @@ let currentStub = startConnection();
 
 const router = createRouter()
 applyStoredThemeMode()
+// The previous visit's accent paints with the first frame instead of after the config arrives.
+applyAccentColor(readStoredServerConfig()?.accentColor ?? '')
+
+/** The config with its logo URL cache-busted, or `reuse`'s URL when it busts the same logo source. */
+function withLogoUrl(config: ServerConfig, reuse: { source: string; url: string } | null): ServerConfig {
+  if (!config.siteLogo) return config
+  const url = reuse?.source === config.siteLogo.url ? reuse.url : cacheBustSiteLogoUrl(config.siteLogo.url)
+  return { ...config, siteLogo: { url } }
+}
 
 function AppWithConnection() {
   const [rpcState, setRpcState] = useState<{stub: RpcStub<PublicApi>; connectionLost: boolean}>({
     stub: currentStub,
     connectionLost: isConnectionLost,
   });
-  const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null);
+  // Seeded from the previous visit (site name, logo, accent) so the chrome paints at once; refreshed below.
+  const [seed] = useState(() => {
+    const stored = readStoredServerConfig();
+    if (!stored) return null;
+    const config = withLogoUrl(stored, null);
+    const logo = stored.siteLogo && config.siteLogo ? { source: stored.siteLogo.url, url: config.siteLogo.url } : null;
+    return { config, logo };
+  });
+  const [serverConfig, setServerConfig] = useState<ServerConfig | null>(seed?.config ?? null);
+  // The seeded logo, fetched fresh on this load: the first answer keeps its URL instead of downloading it again.
+  const seededLogo = useRef(seed?.logo ?? null);
   const [serverConfigError, setServerConfigError] = useState(false);
   // The backend version, kept with the connection that reported it: `serverConfig` still holds the
   // previous connection's until the new one answers.
@@ -225,24 +246,27 @@ function AppWithConnection() {
     return () => { subscribers.delete(cb); };
   }, []);
 
+  // Bumped by a view that needs a setting an admin may since have changed (useRefreshServerConfig).
+  const [serverConfigRequest, setServerConfigRequest] = useState(0);
+  const refreshServerConfig = useCallback(() => setServerConfigRequest((request) => request + 1), []);
+
   // Fetch deployment config once the (re)connected stub is available. Re-fetch on reconnect so a
-  // server restart with changed config is picked up.
+  // server restart with changed config is picked up, and whenever a view asks.
   useEffect(() => {
     let cancelled = false;
     setServerConfigError(false);
     rpcState.stub.getServerConfig()
       .then((cfg) => {
+        writeStoredServerConfig(cfg);
         if (!cancelled) {
-          setServerConfig(cfg.siteLogo ? {
-            ...cfg,
-            siteLogo: { url: cacheBustSiteLogoUrl(cfg.siteLogo.url) },
-          } : cfg);
+          setServerConfig(withLogoUrl(cfg, seededLogo.current));
+          seededLogo.current = null;
           setSocketVersion({ stub: rpcState.stub, version: cfg.backendVersion });
         }
       })
       .catch(() => { if (!cancelled) setServerConfigError(true); });
     return () => { cancelled = true; };
-  }, [rpcState.stub]);
+  }, [rpcState.stub, serverConfigRequest]);
 
   // Apply the deployment's admin-chosen accent color (overrides brand CSS vars at runtime).
   useEffect(() => {
@@ -261,12 +285,14 @@ function AppWithConnection() {
       <RpcContext.Provider value={rpcState}>
         <ServerConfigErrorContext.Provider value={serverConfigError}>
           <ServerConfigContext.Provider value={serverConfig}>
+          <ServerConfigRefreshContext.Provider value={refreshServerConfig}>
             <div className="app-viewport flex min-w-0 flex-col overflow-hidden">
               <AnnouncementBanner />
               <div className="h-full min-h-0 flex-1">
                 <RouterProvider router={router} />
               </div>
             </div>
+          </ServerConfigRefreshContext.Provider>
           </ServerConfigContext.Provider>
         </ServerConfigErrorContext.Provider>
       </RpcContext.Provider>

@@ -6,8 +6,10 @@ import { GroupedListMotion } from './groupedListMotion'
 export type GroupedListGroup = {
   /** Which group it is, from one render to the next. */
   key: string
-  /** What its rows have in common, such as when they were: "Today", "Starred". Not shown; read out. */
+  /** What its rows have in common, such as when they were: "Today", "Starred". */
   label: string
+  /** Keep the label screen-reader-only (`true` by default); set `false` for visible category or status headings. */
+  labelHidden?: boolean
   rows: Array<{ key: string; content: ReactNode }>
   /** Lets its rows be put in another order, giving the keys in the new one. */
   onReorder?: (keys: string[]) => void
@@ -61,6 +63,8 @@ export const GroupedList = ({ groups }: GroupedListProps) => {
           <div
             key={row.key}
             data-row={row.key}
+            // Its drags are the list's, which a drag to pin it (`PinTrigger`) leaves alone.
+            data-reorderable={group.onReorder ? true : undefined}
             className={cn(
               'relative',
               group.onReorder && 'rounded-2xl select-none [-webkit-touch-callout:none] data-lifted:bg-kumo-tint data-lifted:ring-1 data-lifted:ring-kumo-line',
@@ -73,7 +77,11 @@ export const GroupedList = ({ groups }: GroupedListProps) => {
               marginBottom: rowIndex === group.rows.length - 1 ? pad : 0,
             }}
           >
-            {rowIndex === 0 && <h2 className="sr-only">{group.label}</h2>}
+            {rowIndex === 0 && (
+              <h2 className={group.labelHidden === false ? 'px-3 pt-2 pb-1 text-sm font-normal text-kumo-subtle' : 'sr-only'}>
+                {group.label}
+              </h2>
+            )}
             {row.content}
           </div>
         )),

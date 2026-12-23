@@ -4,22 +4,26 @@ import {
   SUGGESTED_MODELS, modelKind,
 } from "@gadgets/workshop-shared/api";
 import { readAdminConfig } from "./admin-config.js";
+import { semantykaEndpoint, type SemantykaEndpoint } from "./semantyka.js";
 import type { AdminConfig } from "./storage-schema/admin-settings-storage.js";
 import type { UserAiModelRecord } from "./storage-schema/user-storage.js";
 
 // The model used for quick tasks like title generation in AI Gateway mode while the user has
 // chosen none, and always on a deployment that applies Cloudflare usage limits.
 //
-// This 70B model is quite fast and cheap and produces pretty good titles. The cost is insignificant
-// compared to the actual coding model so there's not much reason to use a smaller model.
-const QUICK_MODEL_ID = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+// Gemma 4 26B A4B stays in the 300 req/min Workers AI tier (available on both Workers Free and
+// Paid accounts, unlike paid-only models capped at 20-50 req/min), offers a 256K context window
+// (vs. Llama 3.3's 24K), and costs $0.10/$0.30 per 1M tokens. Thinking is turned off on quick
+// calls via chat_template_kwargs in ai-models.ts.
+const QUICK_MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
 
 /**
- * Providers AI Gateway serves: the ones gatewayNativeModel() in ai-models.ts has a route for.
- * Ollama has none, so a model added under it could never run.
+ * Providers the deployment can serve: the ones gatewayNativeModel() in ai-models.ts has an AI
+ * Gateway route for, and Semantyka, which getModel() sends to the deployment's own endpoint
+ * instead (see semantyka.ts). Ollama has neither, so a model added under it could never run.
  */
 const GATEWAY_PROVIDERS: ReadonlySet<string> = new Set<AiModelProvider>([
-  "anthropic", "openai", "google", "cloudflare", "cloudflare-auto-router",
+  "anthropic", "openai", "google", "cloudflare", "cloudflare-auto-router", "semantyka",
 ]);
 
 /** The providers a model may be added under: the gateway's, less Auto Router's, which has one. */
@@ -77,6 +81,40 @@ export function gatewayRunConfig(model: AdminModel, reasoning: ReasoningLevel | 
   };
 }
 
+/**
+ * Placeholder auth value for binding-routed requests. pi's API impls require an API key or a
+ * recognized auth header (authorization, x-api-key, cf-aig-authorization) before dispatch;
+ * binding calls are pre-authenticated in-account, so this satisfies the check and the gateway
+ * recognizes and strips it rather than treating it as a BYOK provider key.
+ */
+export const CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL = "cloudflare-gateway-binding";
+
+/**
+ * `Ai#fetch` exists at runtime but @cloudflare/workers-types' `Ai` doesn't declare it, so the
+ * binding is cast structurally to reach the passthrough.
+ */
+type AiFetchBinding = {
+  fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
+};
+
+/**
+ * A fetch over the Workers AI binding. A request's URL already names the gateway route on the
+ * binding's host (see AiGatewayConfig.route), so it passes through unchanged.
+ */
+export function bindingFetch(binding: Ai): typeof fetch {
+  return (input, init) => (binding as unknown as AiFetchBinding).fetch(input, init);
+}
+
+/** Where and how a request reaches a provider through the deployment's gateway. */
+export type AiGatewayRoute = {
+  /** The gateway's root URL; the provider's native API path follows `/<provider>`. */
+  url: string;
+  /** The `cf-aig-authorization` header value. */
+  authorization: string;
+  /** The Workers AI binding to fetch through (see bindingFetch), or unset for HTTPS. */
+  binding?: Ai;
+};
+
 export class AiGatewayConfig {
   readonly gateway: string;
   /**
@@ -103,6 +141,8 @@ export class AiGatewayConfig {
   readonly binding?: Ai;
   /** The providers CF_AI_GATEWAY_PROVIDERS lists, which an admin can add to (see GatewayModels). */
   readonly providers: Set<string>;
+  /** The deployment's Semantyka endpoint, when it sets SEMANTYKA_API_KEY (see semantyka.ts). */
+  readonly semantyka?: SemantykaEndpoint;
 
   constructor(env: Cloudflare.Env) {
     this.gateway = env.CF_AI_GATEWAY!;
@@ -131,6 +171,28 @@ export class AiGatewayConfig {
     this.providers = new Set(
       (env.CF_AI_GATEWAY_PROVIDERS || "").split(",").map(s => s.trim()).filter(s => s !== "")
     );
+    this.semantyka = semantykaEndpoint(env);
+    if (this.providers.has("semantyka") && !this.semantyka) {
+      throw new Error("CF_AI_GATEWAY_PROVIDERS lists semantyka, which needs SEMANTYKA_API_KEY.");
+    }
+  }
+
+  /**
+   * The route of a request through the gateway, which then applies its own stored provider key.
+   * With the binding transport, every provider addresses the gateway on the binding's host, which
+   * takes no account id (the binding channel carries identity); the paths are otherwise the same.
+   * The constructor guarantees one transport.
+   */
+  route(): AiGatewayRoute {
+    let binding = this.binding;
+    return {
+      url: binding
+          ? `https://workers-binding.ai/ai-gateway/gateways/${this.gateway}`
+          : `https://gateway.ai.cloudflare.com/v1/${this.accountId}/${this.gateway}`,
+      authorization:
+          `Bearer ${binding ? CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL : this.apiToken}`,
+      ...(binding && { binding }),
+    };
   }
 
   /**
@@ -202,10 +264,21 @@ export class GatewayModels {
   readonly #byId = new Map<string, AdminModel>();
   /** The stored added models, including the ones this table leaves out. */
   readonly #added: readonly GatewayModel[];
+  /** Model IDs explicitly set to `disabled` in admin config, even if their provider is turned off. */
+  readonly #disabledIds: ReadonlySet<string>;
   /** The reasoning level of a model whose settings give none. */
   readonly #defaultReasoning: ReasoningLevel | null;
   /** Every provider, enabled or not, in listing order. */
   readonly #providerOrder: AiModelProvider[];
+
+  /**
+   * Whether the deployment can serve `provider`: AI Gateway routes it, or it is Semantyka and
+   * the deployment sets SEMANTYKA_API_KEY.
+   */
+  #serves(provider: string): boolean {
+    return GATEWAY_PROVIDERS.has(provider) &&
+        (provider !== "semantyka" || this.gateway.semantyka !== undefined);
+  }
 
   constructor(readonly gateway: AiGatewayConfig,
               config: Pick<AdminConfig, "modelModes" | "addedProviders" | "providerOrder" |
@@ -213,8 +286,12 @@ export class GatewayModels {
                   "defaultReasoning">) {
     this.providers = new Set([
       ...gateway.providers,
-      ...config.addedProviders.filter(provider => GATEWAY_PROVIDERS.has(provider)),
+      ...config.addedProviders.filter(provider => this.#serves(provider)),
     ]);
+    this.#disabledIds = new Set(
+        Object.entries(config.modelModes)
+            .filter(([, mode]) => mode === "disabled")
+            .map(([id]) => id));
     this.#added = config.addedModels;
     this.userModels = config.userModelsEnabled;
     this.#defaultReasoning = config.defaultReasoning;
@@ -243,7 +320,7 @@ export class GatewayModels {
               ...(model.description && { description: model.description }), ...tokenLimits(model) },
             model.hidden ? "hidden" : "enabled", false);
       }
-      if (!ADDABLE_PROVIDERS.has(provider)) continue;
+      if (!ADDABLE_PROVIDERS.has(provider) || !this.#serves(provider)) continue;
       this.addableProviders.push(provider);
       for (let model of config.addedModels) {
         // A gateway model is looked up by ID alone, so the catalog wins an ID it lists under any
@@ -265,7 +342,7 @@ export class GatewayModels {
 
   /** Every provider the gateway serves, enabled or not, in listing order. */
   get providerSettings(): AdminGatewayProvider[] {
-    return this.#providerOrder.filter(provider => GATEWAY_PROVIDERS.has(provider))
+    return this.#providerOrder.filter(provider => this.#serves(provider))
         .map(provider => ({
           provider,
           ...(this.providers.has(provider) &&
@@ -276,6 +353,11 @@ export class GatewayModels {
   /** The gateway model with this ID, in any mode: even a disabled model's ID stays reserved. */
   get(id: string): AdminModel | undefined {
     return this.#byId.get(id);
+  }
+
+  /** True when admin config stores `disabled` for `id`, even if its provider is currently off. */
+  isDisabled(id: string): boolean {
+    return this.#disabledIds.has(id);
   }
 
   /**

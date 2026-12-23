@@ -7,6 +7,18 @@
       "types": "./src/api.ts",
       "import": "./src/api.ts"
     },
+    "./icons": {
+      "types": "./src/icons.ts",
+      "import": "./src/icons.ts"
+    },
+    "./connect-preflight": {
+      "types": "./src/connect-preflight.ts",
+      "import": "./src/connect-preflight.ts"
+    },
+    "./share-preflight-ui": {
+      "types": "./src/share-preflight-ui.ts",
+      "import": "./src/share-preflight-ui.ts"
+    },
     "./feature-flags": {
       "types": "./src/feature-flags.ts",
       "import": "./src/feature-flags.ts"
@@ -31,6 +43,10 @@
       "types": "./src/limits.ts",
       "import": "./src/limits.ts"
     },
+    "./model-runner": {
+      "types": "./src/model-runner.ts",
+      "import": "./src/model-runner.ts"
+    },
     "./code-change": {
       "types": "./src/code-change.ts",
       "import": "./src/code-change.ts"
@@ -43,6 +59,10 @@
       "types": "./src/gatekeeper-app.ts",
       "import": "./src/gatekeeper-app.ts"
     },
+    "./app-host": {
+      "types": "./src/app-host.ts",
+      "import": "./src/app-host.ts"
+    },
     "./theme": {
       "types": "./src/theme.ts",
       "import": "./src/theme.ts"
@@ -50,7 +70,13 @@
     "./ui-page": {
       "types": "./src/ui-page.ts",
       "import": "./src/ui-page.ts"
-    }
+    },
+    "./tour": {
+      "types": "./src/tour.ts",
+      "import": "./src/tour.ts"
+    },
+    "./fonts.css": "./fonts/fonts.css",
+    "./fonts-ka.css": "./fonts/ka.css"
   },
   "scripts": {
     "build": "tsc",

@@ -6,9 +6,12 @@ import type {
   CollaboratorInfo,
   GatekeeperVendorInfo,
   ObserverBindingNeed,
+  ObserverBindingPathStep,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
-import { parseItemPageId } from '@/aside/asideItems'
+import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { resolveBindingResource } from '@gadgets/workshop-shared/gatekeeper'
+import { gadgetLinkOfPath, parseItemPageId } from '@/aside/asideItems'
 
 /** What a workspace's metadata says of who may share it, as the viewer. */
 export type ShareStanding = {
@@ -109,18 +112,18 @@ export const inviteRefusal = (userId: string, target: ShareTarget, owner: AiChat
 const SHARE = 'share='
 
 /**
- * The page a link to `target` lets people in to, given `page`, the one it is shared from. A
- * gadget's is its workspace opened on it as the old Workshop names that
- * (`/workspace/<id>?w=<gadget>`), which this app takes to the same (`legacyTarget`), so that the
- * link works for whoever is served either. Its own page here (`/app/`, `/library/`) is unknown to
- * the old one.
+ * The page a link to `target` lets people in to, given `page`, the one it is shared from, and
+ * `urlId`, what its address names it by, once that is known. A gadget's is the gadget alone
+ * (`/gadget/<urlId>`), named by its url id (`GadgetSummary.urlId`), with nothing of its
+ * workspace, the same page in this app and the old one, so that the link works for whoever is
+ * served either, and opens that gadget alone whatever else of its workspace they are given later;
+ * unknown until that id is. Its own page here (`/app/`, `/library/`) is unknown to the old one.
+ * A workspace's is its own page, named by its url id (`WorkspaceMetadata.urlId`, which it tells
+ * whoever builds in it) rather than its id, once it has said it; until then, `page` as it is.
  */
-export const sharedPage = (page: string, workspaceId: string, target: ShareTarget) => {
-  if (target.kind !== 'gadget') return page
-  const url = new URL(`/workspace/${encodeURIComponent(workspaceId)}`, page)
-  url.searchParams.set('w', String(target.gadgetId))
-  return url.href
-}
+export const sharedPage = (page: string, target: ShareTarget, urlId: string | undefined) =>
+  urlId === undefined ? (target.kind === 'gadget' ? undefined : page)
+    : new URL(target.kind === 'gadget' ? `/gadget/${urlId}` : `/workspace/${urlId}`, page).href
 
 /**
  * An address that lets whoever opens it in: `page`, with the link's key in its fragment, which a
@@ -139,16 +142,34 @@ export const shareKeyOf = (hash: string) => {
 }
 
 /**
- * The workspace a page's path is in: a workspace's own pages, and an item's (`/app/`, `/library/`),
- * which name it first.
+ * The workspace a page's path is in, which is the one the page shows, as the path names it: a
+ * workspace's own pages, by its id or its url id (`workspaceUrlIds`), and an item's (`/app/`,
+ * `/library/`), which name it first, by its id. Nothing for a link page (`gadgetLinkOfPath`),
+ * which says nothing of its workspace, nor for a path with malformed escapes.
  */
 export const workspaceOfPath = (pathname: string) => {
   const [first, second] = pathname.split('/').filter(Boolean)
   if (second === undefined) return undefined
-  const id = decodeURIComponent(second)
+  let id: string
+  try {
+    id = decodeURIComponent(second)
+  } catch {
+    return undefined
+  }
   if (first === 'workspace') return id
   if (first === 'app' || first === 'library') return parseItemPageId(id)?.workspaceId
   return undefined
+}
+
+/**
+ * What a page's path opens: one gadget alone, on a link page, by its url id (`gadgetLinkOfPath`),
+ * else the workspace the page is in, as the path names it (`workspaceOfPath`).
+ */
+export const openedByPath = (pathname: string): { gadget: string } | { workspace: string } | undefined => {
+  const gadget = gadgetLinkOfPath(pathname)
+  if (gadget !== undefined) return { gadget }
+  const workspace = workspaceOfPath(pathname)
+  return workspace === undefined ? undefined : { workspace }
 }
 
 /** What taking someone's access away would do, from the server's preview of it. */
@@ -185,7 +206,14 @@ export type ProtectedResource = {
   title: string
   url?: string
   vendorId: string
+  ownerOnly?: boolean
+  /** False when every backing connection is ambient (auto-provisioned, cannot be removed). */
+  removable?: boolean
   service: { name: string; logoUrl?: string; color?: string }
+  /** Shown in place of the service's name: what the admin connection asks of whoever is added. */
+  detail?: string
+  /** The whole of what `detail` shortens, shown over it. */
+  detailInFull?: string
   needs: ObserverBindingNeed[]
 }
 
@@ -201,7 +229,8 @@ export const resourceIdentity = ({ vendorId, resourceUrl, resourceTitle }: Pick<
  * name, in the order its connections were made: those of its connections that need a sign-in, each
  * resource once however many of its connections read it. One whose service sets up an account by
  * itself (Skills, Scheduled Tasks) asks nothing of anyone, so it is left out, as is one not among
- * `vendors`. Undefined until the services are known.
+ * `vendors`. The admin connection asks no account but admits only deployment admins, so it is
+ * listed, saying so. Undefined until the services are known.
  *
  * With `every`, it is every one of them, for confirming access, where each connection has to be
  * answered: those whose service sets up an account by itself, and any of a service not known here,
@@ -209,15 +238,33 @@ export const resourceIdentity = ({ vendorId, resourceUrl, resourceTitle }: Pick<
  */
 export const protectedResources = (requirements: readonly ObserverBindingNeed[], vendors: readonly GatekeeperVendorInfo[] | undefined, { every = false } = {}): ProtectedResource[] | undefined => {
   if (!vendors) return undefined
-  const byId = new Map(vendors.map((vendor) => [vendor.id.toLowerCase(), vendor.description]))
+  const byId = new Map(vendors.map((vendor) => [vendor.id.toLowerCase(), vendor]))
   const resources = new Map<string, ProtectedResource>()
   for (const need of requirements) {
+    if (need.vendorId === ADMIN_CONNECTION_ID) {
+      const key = resourceIdentity(need)
+      resources.set(key, {
+        key,
+        title: need.resourceTitle,
+        vendorId: need.vendorId,
+        service: { name: 'Deployment admin' },
+        detail: 'Only deployment admins can open what you share',
+        needs: [...resources.get(key)?.needs ?? [], need],
+      })
+      continue
+    }
     const known = byId.get(need.vendorId.toLowerCase())
-    if (!every && (!known || known.autoProvisionsAccount)) continue
-    const vendor = known ?? { displayName: need.vendorId, logo: undefined, color: undefined }
+    if (!every && (!known || known.description.autoProvisionsAccount)) continue
+    const vendor = known?.description ?? { displayName: need.vendorId, logo: undefined, color: undefined }
+    const resource = known && resolveBindingResource(known.supportedResources, need)
+    const service = resource?.icon ? { name: vendor.displayName, logoUrl: resource.icon.url }
+      : { name: vendor.displayName, logoUrl: vendor.logo?.url, color: vendor.color }
     const key = resourceIdentity(need)
     const listed = resources.get(key)
     if (listed) {
+      if (resource?.ownerOnly) listed.ownerOnly = true
+      if (!need.ambient) listed.removable = true
+      if (resource?.icon) listed.service = service
       if (!listed.needs.some(({ gatekeeperId }) => gatekeeperId === need.gatekeeperId)) listed.needs.push(need)
       continue
     }
@@ -226,11 +273,78 @@ export const protectedResources = (requirements: readonly ObserverBindingNeed[],
       title: need.resourceTitle || vendor.displayName,
       ...(need.resourceUrl ? { url: need.resourceUrl } : {}),
       vendorId: need.vendorId,
-      service: { name: vendor.displayName, logoUrl: vendor.logo?.url, color: vendor.color },
+      ownerOnly: resource?.ownerOnly,
+      removable: !need.ambient,
+      service,
       needs: [need],
     })
   }
   return [...resources.values()]
+}
+
+/**
+ * What the list of protected resources shows: one of them, or a reason some are asked about, such
+ * as an agent the gadget starts, with what it puts in scope under it.
+ */
+export type ResourceTreeEntry =
+  | { kind: 'resource'; resource: ProtectedResource }
+  | { kind: 'reason'; key: string; title: string; detail: string; entries: ResourceTreeEntry[] }
+
+type PathStep = ObserverBindingPathStep
+
+// Gadgets and agents before automations, and what was only read in the past last.
+const STEP_RANK: Record<PathStep['type'], number> = { gadget: 0, agentSpawner: 0, hook: 1, historicalRequirement: 2 }
+
+const stepKey = (step: PathStep) => (step.type === 'historicalRequirement' ? step.type : `${step.type}:${step.id}`)
+
+// What is in scope at one place on the way: the resources reached there, and the steps on from it.
+type Branch = { resources: Map<string, ProtectedResource>; steps: Map<string, { step: PathStep; under: Branch }> }
+const branch = (): Branch => ({ resources: new Map(), steps: new Map() })
+
+// What a step on the way to a resource is to what it hangs off, as the list says it.
+const stepWords = (step: PathStep, owner: string) => {
+  switch (step.type) {
+    case 'gadget':
+      return { title: step.title, detail: `Gadget that ${owner} uses` }
+    case 'agentSpawner':
+      return { title: step.title, detail: `Agent that ${owner} can start` }
+    case 'hook':
+      return { title: step.title, detail: `Automation that runs ${owner}` }
+    case 'historicalRequirement':
+      return { title: 'Read in the past', detail: `What ${owner} read from these may still be stored in it` }
+  }
+}
+
+/**
+ * Why each of `resources` is asked of whoever a gadget is shared with, as a tree: what the gadget
+ * reads itself first, then, under each gadget, agent and automation on the way to others
+ * (`ObserverBindingNeed.paths`), what that puts in scope, and last what was only read in the past.
+ * One reached more than one way is under each, and still one resource. The server's routes are
+ * representative, not every one there is. Without routes, as a workspace's have none, it is the
+ * resources as they were listed. `shared` names the gadget in a sentence.
+ */
+export const resourceTree = (resources: readonly ProtectedResource[], shared = 'this gadget'): ResourceTreeEntry[] => {
+  const root = branch()
+  for (const resource of resources) {
+    for (const path of resource.needs.flatMap(({ paths }) => (paths?.length ? paths : [[]]))) {
+      let at = root
+      for (const step of path) {
+        const key = stepKey(step)
+        const next = at.steps.get(key) ?? { step, under: branch() }
+        at.steps.set(key, next)
+        at = next.under
+      }
+      at.resources.set(resource.key, resource)
+    }
+  }
+  const entriesOf = ({ resources: read, steps }: Branch, owner: string): ResourceTreeEntry[] => [
+    ...[...read.values()].map((resource) => ({ kind: 'resource' as const, resource })),
+    ...[...steps].toSorted(([, a], [, b]) => STEP_RANK[a.step.type] - STEP_RANK[b.step.type]).map(([key, { step, under }]) => {
+      const words = stepWords(step, owner)
+      return { kind: 'reason' as const, key, ...words, entries: entriesOf(under, words.title) }
+    }),
+  ]
+  return entriesOf(root, shared)
 }
 
 /** Names as a sentence lists them: "Google", "Google and Slack", "Google, Slack and GitHub". */
