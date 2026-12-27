@@ -17,6 +17,8 @@ declare module "cloudflare:workers" { interface ProvidedEnv {
 type Impl = OverseerDurableObject["impl"];
 const AUTHOR = {type: "agent" as const, id: "test", name: "Test"};
 const USER = {type: "user" as const, id: "test-user", name: "Test"};
+// Ends every replay note on an attachment the model does not see inline.
+const HANDLE_NOTE = " Modules take its `env.CHAT_FILES.list()` entry (with `handle`) in executeCode.";
 async function inKernel<T>(name: string, test: (impl: Impl) => Promise<T>): Promise<T> {
   return runInDurableObject(env.TEST_OVERSEER.getByName(name), instance => test(instance.impl));
 }
@@ -882,7 +884,7 @@ describe("attachment worktree ingress", () => {
     expect(imageParts(first)).toHaveLength(2);
     for (const [name, size] of [["c.png", share], ["huge.png", MAX_INLINE_ATTACHMENT_BYTES + 1]] as const) {
       expect(JSON.stringify(first)).toContain(`[Attached image (${name}); workspace file env.ATTACHMENTS/${name}; ` +
-        `${size} bytes, not shown to you: past the limits on the images and PDFs one request can carry.]`);
+        `${size} bytes, not shown to you: past the limits on the images and PDFs one request can carry.${HANDLE_NOTE}]`);
     }
     expect(read.mock.calls.map(([, id]) => attachmentName(id)).toSorted()).toEqual(["a.png", "b.png"]);
 
@@ -923,7 +925,7 @@ describe("attachment worktree ingress", () => {
     // The other fifteen once before compacting, and the ten it keeps again after.
     expect(read).toHaveBeenCalledTimes(25);
     expect(JSON.stringify(summary)).toContain("workspace file env.ATTACHMENTS/0.png; " +
-      `${size} bytes, not shown to you: past the limits on the images and PDFs one request can carry.]`);
+      `${size} bytes, not shown to you: past the limits on the images and PDFs one request can carry.${HANDLE_NOTE}]`);
     expect(imageParts(summary)).toHaveLength(0);
     expect(JSON.stringify(compacted)).toContain("Summary of the photos.");
     expect(imageParts(compacted)).toHaveLength(10);
@@ -1132,7 +1134,7 @@ describe("attachment worktree ingress", () => {
     await turn(fauxAssistantMessage(fauxText("Read it from the workspace.")));
     expect(imageParts(requests[1])).toHaveLength(0);
     expect(JSON.stringify(requests[1])).toContain("[Attached PDF file (long.pdf); workspace file " +
-      "env.ATTACHMENTS/long.pdf; 18 bytes, not shown to you: the model's provider refused a request with it.]");
+      `env.ATTACHMENTS/long.pdf; 18 bytes, not shown to you: the model's provider refused a request with it.${HANDLE_NOTE}]`);
   }));
 
   it("never scans attachment payloads on text-only sends or namespace allocation", () => inKernel(crypto.randomUUID(), async impl => {
