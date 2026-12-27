@@ -6,8 +6,19 @@ const START_PREFIX = '#native-auth='
 // App-owned return endpoint, not an install URL. Other native clients must register their own
 // callback with their shell and domain associations as well as changing this protocol constant.
 const CALLBACK = 'https://os.cloudflare.app/authpopup'
+// Desktop shells instead receive the return on their own loopback listener (`authentication.callback`).
+const DESKTOP_CALLBACK = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{3,4})\/authpopup$/
 const HEX = /^[0-9a-f]{64}$/
 const LIFETIME = 30 * 60 * 1000
+
+/** An absent callback selects the app-owned HTTPS return; a desktop loopback one (port 1024–65535) is
+ * kept; anything else is null. */
+const relayCallback = (value: unknown): string | null | undefined => {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') return null
+  const port = Number(DESKTOP_CALLBACK.exec(value)?.[1])
+  return port >= 1024 && port <= 65535 ? value : null
+}
 
 export type AuthPopup = Pick<Window, 'close' | 'closed'> & { completion?: Promise<void> }
 
@@ -21,9 +32,10 @@ const gatekeeperUrl = (value: string): URL => {
 }
 
 /** A browser relay carries only correlation state; the flow nonce and app session stay in-app. */
-export const nativeAuthStartUrl = (url: string, id: string): string => {
+export const nativeAuthStartUrl = (url: string, id: string, callback?: string): string => {
   gatekeeperUrl(url)
-  return `${window.location.origin}/connect/handoff${START_PREFIX}${encodeURIComponent(JSON.stringify({ id, url }))}`
+  const start = JSON.stringify({ id, url, ...(callback ? { callback } : {}) })
+  return `${window.location.origin}/connect/handoff${START_PREFIX}${encodeURIComponent(start)}`
 }
 
 /** Returns null in ordinary browsers or older native apps, preserving the desktop popup flow. */
@@ -32,8 +44,10 @@ export const openNativeAuthPopup = (
 ): AuthPopup | null => {
   const bridge = nativeApp()?.authentication
   if (!bridge) return null
+  const callback = relayCallback(bridge.callback)
+  if (callback === null) throw new Error('The app offered an invalid sign-in callback.')
   const id = (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', '')
-  const startUrl = nativeAuthStartUrl(url, id)
+  const startUrl = nativeAuthStartUrl(url, id, callback)
   let closed = false
   const controller = new AbortController()
   let rejectCompletion: (error: Error) => void
@@ -93,17 +107,22 @@ export const nativeAuthRelay = (hash: string, stored: string | null, now: number
     if (hash.startsWith(START_PREFIX)) {
       const data = JSON.parse(decodeURIComponent(hash.slice(START_PREFIX.length)))
       if (typeof data.id !== 'string' || !HEX.test(data.id) || typeof data.url !== 'string') return null
+      const callback = relayCallback(data.callback)
+      if (callback === null) return null
       const url = gatekeeperUrl(data.url)
       // Reconstruct from the trusted origin and validated gatekeeper path, not an arbitrary URL.
       return { destination: window.location.origin + url.pathname + url.search + url.hash,
-        record: JSON.stringify({ id: data.id, expiresAt: now + LIFETIME }) }
+        record: JSON.stringify({ id: data.id, expiresAt: now + LIFETIME, ...(callback ? { callback } : {}) }) }
     }
     if (!HEX.test(hash.slice(1)) || !stored) return null
     const data = JSON.parse(stored)
     if (typeof data.id !== 'string' || !HEX.test(data.id) ||
         typeof data.expiresAt !== 'number' || data.expiresAt <= now || data.expiresAt > now + LIFETIME) return null
-    const fragment = new URLSearchParams({ id: data.id, ticket: hash.slice(1) })
-    return { destination: `${CALLBACK}#${fragment}`, record: null }
+    const callback = relayCallback(data.callback)
+    if (callback === null) return null
+    const params = new URLSearchParams({ id: data.id, ticket: hash.slice(1) })
+    // A loopback listener never receives a fragment, so the desktop return carries a query.
+    return { destination: callback ? `${callback}?${params}` : `${CALLBACK}#${params}`, record: null }
   } catch { return null }
 }
 
