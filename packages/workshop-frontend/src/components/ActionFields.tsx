@@ -1,6 +1,7 @@
 import type { ActionField } from '@gadgets/workshop-shared/gatekeeper'
 import type { ActionLogEntry } from '@gadgets/workshop-shared/api'
 import { formatAttachmentSize } from '../features/chat/attachmentFormatting'
+import { serverText } from '../serverText'
 
 /** The typed values an entry's gatekeeper attached to its description; hooks carry none. */
 export function entryFields(entry: ActionLogEntry): ActionField[] {
@@ -123,7 +124,7 @@ export const ActionFields = ({ fields, uncapped, className = '' }: {
     <dl className={`m-0 flex flex-col gap-2.5 ${className}`}>
       {fields.map((field, index) => (
         <div key={index} className="min-w-0">
-          <dt className="mb-1 text-[12px] font-semibold leading-4 text-kumo-default">{field.label}</dt>
+          <dt className="mb-1 text-[12px] font-semibold leading-4 text-kumo-default">{serverText(field.label)}</dt>
           <dd className="m-0 min-w-0">
             {field.truncated?.shownBytes === 0 ? (
               <Placeholder>Omitted: description limit reached</Placeholder>

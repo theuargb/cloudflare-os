@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '@cloudflare/kumo'
 import { X } from '@phosphor-icons/react'
 import { WorkshopButton, WorkshopIconButton } from '../../components/WorkshopControls'
+import { serverText } from '../../serverText'
 import { lossLines, type ChatDeletionLosses } from './chatDeletion'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -60,7 +61,7 @@ export const DeleteChatPanel = ({
   const lines = losses ? lossLines(losses) : []
   return (
     <>
-      <p id={titleId} className="text-[13px] leading-5 font-medium text-kumo-default">Delete “{title || 'Untitled chat'}”?</p>
+      <p id={titleId} className="text-[13px] leading-5 font-medium text-kumo-default">{`Delete “${serverText(title) || 'Untitled chat'}”?`}</p>
       <p id={descriptionId}>{DESCRIPTION}</p>
       <section aria-label="Also deleted" aria-live="polite" className="space-y-1.5 empty:hidden">
         {unknown ? (
@@ -123,7 +124,7 @@ export const DeleteChatDialog = ({
         <div className="flex items-start justify-between gap-4 border-b border-kumo-line px-5 py-4">
           <div className="min-w-0">
             <Dialog.Title className="text-[15px] leading-5 font-medium tracking-[-0.3px] [overflow-wrap:anywhere] text-kumo-default">
-              Delete “{title || 'Untitled chat'}”?
+              {`Delete “${serverText(title) || 'Untitled chat'}”?`}
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
               {DESCRIPTION}

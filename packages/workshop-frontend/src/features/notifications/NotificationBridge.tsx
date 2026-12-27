@@ -8,6 +8,7 @@ import type {
   UserNotification,
 } from "@gadgets/workshop-shared/api";
 import { logRpcFailure } from "../../rpcErrors";
+import { serverText } from "../../serverText";
 import { nativeApp } from "../native-app/nativeApp";
 import { registerNativeNotificationEnrollment } from "./nativeNotificationEnrollment";
 import { isChatVisible } from "./visibleChat";
@@ -213,9 +214,10 @@ export const NotificationBridge = ({
         let { id, kind, workspaceId, chatId, chatTitle } = notification;
         if (isChatVisible(workspaceId, chatId)) return;
         let completed = kind === "taskCompleted";
+        let task = serverText(chatTitle) || "Task";
         addToast.current({
           id,
-          title: `${chatTitle || "Task"} ${completed ? "completed" : "needs permission"}`,
+          title: completed ? `${task} completed` : `${task} needs permission`,
           variant: completed ? "success" : "info",
           actions: [{
             children: "Open task",

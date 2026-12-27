@@ -14,6 +14,7 @@ import {
 } from '@gadgets/workshop-shared/api'
 import { reportIssue } from './errorReporting'
 import { classifyRpcError } from './rpcErrors'
+import { serverRefusal, serverText } from './serverText'
 import { linkActionLog } from './useActions'
 import { useDocumentTitle } from './useDocumentTitle'
 import { rememberWorkspaceUrlId, workspaceIdOf } from './workspaceUrlIds'
@@ -63,7 +64,7 @@ export function observerOpenFailureMessage(caught: unknown, subject: 'workspace'
   if (message.includes('permitted to observe') ||
       message.includes('no longer connected') ||
       message.includes('connect an account for every service')) {
-    return message
+    return serverRefusal(message)
   }
   return null
 }
@@ -126,7 +127,7 @@ export function useWorkspaceOpen({
   const callbacksRef = useRef({ onMetadata, onShareKeyConsumed, onInvalidShareKey })
   callbacksRef.current = { onMetadata, onShareKeyConsumed, onInvalidShareKey }
 
-  useDocumentTitle(error ? '' : metadata?.title)
+  useDocumentTitle(error ? '' : metadata && serverText(metadata.title))
 
   // A callback routing the overseer's account prompts to the picker until `signal` aborts. Gadget
   // opens need one each, as a `subject: 'gadget'`, since a collaborator given individual gadgets is

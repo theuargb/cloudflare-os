@@ -18,6 +18,7 @@ import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER } from './menuStyles'
 import { BlueprintPreviewImage } from './BlueprintPreviewImage'
 import DeleteConfirmationDialog from './DeleteConfirmationDialog'
 import { isImeComposing } from '../keyboardEvent'
+import { serverText } from '../serverText'
 
 // Neutral monogram for a workspace — matches the sidebar treatment (no per-item color noise).
 function initials(title: string | undefined): string {
@@ -97,7 +98,7 @@ function AppRow({
     >
       {/* Neutral monogram */}
       <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-kumo-fill text-[12px] font-medium text-kumo-subtle">
-        {initials(gadget.title)}
+        {initials(serverText(gadget.title))}
       </div>
 
       {/* Info */}
@@ -120,7 +121,7 @@ function AppRow({
             />
           ) : (
             <h3 className="text-sm font-medium text-kumo-default truncate">
-              {gadget.title || 'Untitled Workspace'}
+              {serverText(gadget.title) || 'Untitled Workspace'}
             </h3>
           )}
           {muteDescription && (
@@ -362,7 +363,7 @@ export default function GadgetList({ showHeader = true }: { showHeader?: boolean
 
   const filtered = gadgets.filter((g) => {
     if (!search) return true
-    return (g.title || '').toLowerCase().includes(search.toLowerCase())
+    return serverText(g.title || '').toLowerCase().includes(search.toLowerCase())
   })
 
   return (
@@ -447,8 +448,8 @@ export default function GadgetList({ showHeader = true }: { showHeader?: boolean
         title={deleteTarget?.owner ? 'Remove workspace' : 'Delete workspace'}
         description={
           deleteTarget?.owner
-            ? `Remove "${deleteTarget?.title || 'Untitled Workspace'}" from your list? You can still access it via its link.`
-            : `Delete "${deleteTarget?.title || 'Untitled Workspace'}"? This cannot be undone.`
+            ? `Remove "${serverText(deleteTarget?.title || 'Untitled Workspace')}" from your list? You can still access it via its link.`
+            : `Delete "${serverText(deleteTarget?.title || 'Untitled Workspace')}"? This cannot be undone.`
         }
         confirmLabel={deleteTarget?.owner ? 'Remove' : 'Delete'}
         confirmingLabel={deleteTarget?.owner ? 'Removing...' : 'Deleting...'}
@@ -462,7 +463,7 @@ export default function GadgetList({ showHeader = true }: { showHeader?: boolean
       >
         <Dialog className="p-8" size="sm">
           <Dialog.Title className="text-lg font-semibold">
-            {infoTarget?.title || 'Untitled Workspace'}
+            {serverText(infoTarget?.title || 'Untitled Workspace')}
           </Dialog.Title>
           <div className="mt-4 flex flex-col gap-3 text-sm">
             <div className="flex justify-between">
@@ -532,7 +533,7 @@ function HomeFeaturedBlueprintCard({
       <Link
         to="/blueprint/$id"
         params={{ id: blueprint.id }}
-        aria-label={`Open blueprint ${blueprint.metadata.title}`}
+        aria-label={`Open blueprint ${serverText(blueprint.metadata.title)}`}
         className="absolute inset-0 z-10 rounded-2xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-kumo-brand"
       />
       <div className="pointer-events-none relative z-20 flex flex-1 flex-col p-2.5">
@@ -548,10 +549,10 @@ function HomeFeaturedBlueprintCard({
           </div>
           <div className="min-w-0 flex-1">
             <p className="m-0 truncate text-[13px] leading-[18px] font-semibold tracking-[-0.25px] text-kumo-default">
-              {blueprint.metadata.title}
+              {serverText(blueprint.metadata.title)}
             </p>
             <p className={`mt-0.5 line-clamp-2 min-h-8 text-[12px] leading-4 tracking-[-0.2px] ${blueprint.metadata.description ? 'text-kumo-subtle' : 'text-kumo-inactive italic'}`}>
-              {blueprint.metadata.description || 'No description'}
+              {serverText(blueprint.metadata.description || 'No description')}
             </p>
             {badges.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1">

@@ -176,6 +176,7 @@ import { FileImage, type FileImageLayout } from "./features/chat/FileImage";
 import { parseInlineHtmlBlocks } from "@gadgets/workshop-shared/inline-html-blocks";
 import { BlueprintProposalNotice } from "./features/blueprint-updates/BlueprintProposalNotice";
 import { appliedBlueprintMerges } from "./features/blueprint-updates/blueprintProposal";
+import { serverText } from "./serverText";
 
 /**
  * The selected chat's live (accepted but not yet materialized) change row stream, delivered via
@@ -297,7 +298,7 @@ type CreatedWorkpieceCardInfo = {
 // preview; opening it lands on its code.
 function describeCreatedWorkpiece(created: CreatedWorkpieceCardInfo): string {
   if (created.type === "worktree") return "Worktree · Click to open its code";
-  const noun = formatOf(created.output).noun;
+  const noun = serverText(formatOf(created.output).noun);
   return created.isPending
     ? `New ${noun.toLowerCase()} · Click to preview`
     : `${noun} · Click to open`;
@@ -1453,7 +1454,7 @@ const ObservationDetails = memo(function ObservationDetails(
         </span>
         <div className="min-w-0 flex-1">
           <p className="m-0 font-medium text-kumo-default">
-            {log.description.title}
+            {serverText(log.description.title)}
           </p>
           {metadata && (
             <p className="mt-0.5 mb-0 truncate text-[12px] leading-4 text-kumo-inactive">
@@ -1470,7 +1471,7 @@ const ObservationDetails = memo(function ObservationDetails(
             </p>
           )}
           <div className="mt-1.5 text-[12px] leading-[18px] tracking-[-0.2px] text-kumo-subtle">
-            <MarkdownMessage message={log.description.description} />
+            <MarkdownMessage message={serverText(log.description.description)} />
           </div>
           <ActionFields fields={entryFields(log)} className="mt-2" />
         </div>
@@ -1540,7 +1541,7 @@ const NestedObservationRow = memo(function NestedObservationRow({
 }) {
   const key = `observation-${observation.chatId}-${observation.sequence}`;
   const log = observation.actionLog;
-  const label = `Read ${log.description.title || log.resourceTitle || "resource"}`;
+  const label = `Read ${serverText(log.description.title) || log.resourceTitle || "resource"}`;
 
   return (
     <div className="group/nested">
@@ -3368,7 +3369,7 @@ function ChatInterface({
     codeChatId !== null ? cacheRef.current.chats.get(codeChatId) : null;
   const returnChat =
     returnChatId != null ? cacheRef.current.chats.get(returnChatId) : undefined;
-  const backLabel = returnChat ? `Back to ${returnChat.title}` : "Back to conversations";
+  const backLabel = returnChat ? `Back to ${serverText(returnChat.title)}` : "Back to conversations";
   const codeProposedWorkpieces = codeChatMetadata?.branchGadgets;
   const codeProposedWorkpiecesKey = codeProposedWorkpieces?.join(",") ?? "";
   const codeMetadataLoaded = codeChatMetadata !== undefined;
@@ -5971,7 +5972,7 @@ function ChatInterface({
                             spellCheck={false}
                             autoCapitalize="off"
                             autoCorrect="off"
-                            aria-label={`Rename ${chat.title}`}
+                            aria-label={`Rename ${serverText(chat.title)}`}
                             className="min-w-0 flex-1 bg-transparent text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-default outline-none placeholder:text-kumo-inactive"
                           />
                         ) : (
@@ -5985,7 +5986,7 @@ function ChatInterface({
                             aria-current={sidebarMode && chat.id === selectedChatId ? "true" : undefined}
                             className="-my-1 min-w-0 cursor-pointer truncate rounded-sm py-1 text-left text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-kumo-contrast"
                           >
-                            {chat.title}
+                            {serverText(chat.title)}
                           </button>
                         )}
                         {!isRenaming && chat.activeAgent ? (
@@ -6037,7 +6038,7 @@ function ChatInterface({
                         <DropdownMenu.Trigger
                           render={
                             <WorkshopIconButton
-                              aria-label={`Actions for ${chat.title}`}
+                              aria-label={`Actions for ${serverText(chat.title)}`}
                               onClick={(e) => e.stopPropagation()}
                               className="!h-9 !w-9 flex-shrink-0 text-kumo-inactive opacity-100 focus:opacity-100 group-hover:opacity-100 data-[popup-open]:opacity-100 sm:!h-7 sm:!w-7 sm:opacity-0"
                             >
@@ -6267,7 +6268,7 @@ function ChatInterface({
                   ) : (
                     <>
                       <span className="min-w-0 flex-1 truncate text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-default">
-                        {currentChatMetadata?.title || "Chat"}
+                        {serverText(currentChatMetadata?.title || "Chat")}
                       </span>
                       <WorkshopIconButton
                         onClick={() => setIsEditingTitle(true)}
