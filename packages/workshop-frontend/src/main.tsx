@@ -9,6 +9,7 @@ import { ServerConfigContext, ServerConfigErrorContext, ServerConfigRefreshConte
 import { ThemeProvider } from './ThemeContext'
 import { createRouter } from './router'
 import AnnouncementBanner from './components/AnnouncementBanner'
+import TestBaseMark from './features/test-base/TestBaseMark'
 import { applyAccentColor, applyStoredThemeMode } from './theme'
 import './styles.css'
 import FrontendErrorBoundary from './FrontendErrorBoundary'
@@ -288,6 +289,7 @@ function AppWithConnection() {
           <ServerConfigRefreshContext.Provider value={refreshServerConfig}>
             <div className="app-viewport flex min-w-0 flex-col overflow-hidden">
               <AnnouncementBanner />
+              <TestBaseMark />
               <div className="h-full min-h-0 flex-1">
                 <RouterProvider router={router} />
               </div>

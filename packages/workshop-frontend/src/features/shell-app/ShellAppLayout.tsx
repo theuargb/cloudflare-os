@@ -8,6 +8,7 @@ import { OPEN_COMMAND_PALETTE_EVENT } from '../../components/AppShell/commandPal
 import ReconnectingChip from '../../components/ReconnectingChip'
 import { useConnectionLost } from '../../RpcContext'
 import { useSiteName } from '../../ServerConfigContext'
+import { TestBaseBadge } from '../test-base/TestBaseMark'
 import TourHost from '../tour/TourHost'
 import { appRouteLocation } from '../app-route/appRoute'
 
@@ -52,7 +53,7 @@ function ShellFrame({ appId }: { appId: string }) {
   const returnRoute = useShellReturnRoute()
   const close = () => void navigate(appRouteLocation(appId, returnRoute))
   return (
-    <div className="relative h-full min-h-0 w-full overflow-hidden bg-kumo-base">
+    <div data-shell-app="" className="relative h-full min-h-0 w-full overflow-hidden bg-kumo-base">
       <KeptGatekeeperApp />
       {kind === 'home' && <HomeRedirect appId={appId} />}
       {kind === 'app' && <Outlet />}
@@ -83,6 +84,7 @@ function ShellPanel({ title, onClose, children }: { title: string, onClose: () =
     >
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-kumo-line px-2">
         <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium text-kumo-default">{title}</span>
+        <TestBaseBadge />
         <ConnectionChip />
         <BarButton label={expanded ? 'Collapse' : 'Expand'} onClick={() => setExpanded((value) => !value)}>
           {expanded ? <ArrowsIn size={16} /> : <ArrowsOut size={16} />}
@@ -107,7 +109,7 @@ function ShellPage({ onClose, children }: { onClose: () => void, children: React
           <ArrowLeft size={16} aria-hidden="true" />
           {siteName}
         </button>
-        <span className="ml-auto"><ConnectionChip /></span>
+        <span className="ml-auto flex shrink-0 items-center gap-2"><ConnectionChip /><TestBaseBadge /></span>
       </div>
       <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>
     </div>

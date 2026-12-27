@@ -5099,6 +5099,12 @@ export type ServerConfig = {
   feedbackReports?: true;
 
   /**
+   * Present on a test copy of a deployment: its TEST_BASE environment variable is "true". Every page
+   * then says so, so that nobody takes the copy for the real one.
+   */
+  testBase?: true;
+
+  /**
    * The version id of the backend answering this connection, or undefined where it has none.
    * Compared with what VERSION_PATH answers to notice a connection that outlived a deploy.
    */
