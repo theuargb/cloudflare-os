@@ -36,6 +36,9 @@ function stubPublicApi(author?: AiChatAuthorInfo): RpcStub<PublicApi> {
   return {
     authenticate: () => authenticated,
     authenticateFromCfAccess: () => authenticated,
+    getAccessSignInState: async () => ({
+      email: author?.id ?? '', account: 'existing', canLinkPasswordAccount: false, signupsEnabled: true,
+    }),
   } as unknown as RpcStub<PublicApi>
 }
 
