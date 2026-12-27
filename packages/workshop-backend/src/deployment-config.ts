@@ -73,6 +73,7 @@ export async function getServerConfig(env: Cloudflare.Env): Promise<ServerConfig
     // given. The level, its bound and the retention stay with the admins.
     ...(adminAccessPolicy(config, env).access === "content" && { adminContentGrants: true }),
     ...(feedbackReportsEnabled(env) && { feedbackReports: true }),
+    ...(env.TEST_BASE === "true" && { testBase: true }),
     backendVersion: backendVersion(env),
   };
 }

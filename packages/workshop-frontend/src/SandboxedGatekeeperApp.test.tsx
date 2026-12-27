@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /* eslint-disable react/react-in-jsx-scope */
 
-import { act } from "react";
+import { act, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
@@ -9,16 +9,10 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
-  Outlet,
   RouterProvider,
-  type AnyRouter,
 } from "@tanstack/react-router";
 import { newMessagePortRpcSession, RpcStub, RpcTarget } from "capnweb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  GatekeeperAppNavigateOptions,
-  GatekeeperAppPathReceiver,
-} from "@gadgets/workshop-shared/gatekeeper-app";
 import type {
   GatekeeperAppTheme,
   GatekeeperAppThemeReceiver,
@@ -69,6 +63,17 @@ vi.mock("./ServerConfigContext", () => ({
   useServerConfig: () => ({ accentColor: "#7c3aed" }),
 }));
 
+vi.mock("./features/shell-app/useShellApp", () => ({
+  useShellApp: () => null,
+}));
+
+vi.mock("./features/shell-app/workshopStatus", () => ({
+  useWorkshopStatus: () => ({
+    userName: "Ada", isAdmin: false, siteName: "Workshop", notice: "", unreadChats: 0,
+    connectionLost: false, themeMode: "system", uiLocale: "en", uiLocales: [],
+  }),
+}));
+
 vi.mock("./errorReporting", () => ({
   forwardTrustedFrameError: () => false,
 }));
@@ -96,11 +101,19 @@ interface TestHost extends RpcTarget {
   resolveWorkspaceTitles(ids: string[]): Promise<(string | null)[]>;
   openPrompt(prompt: string): Promise<void>;
   selectUsers(receiver: GatekeeperUserSelectionReceiver | string): Promise<void>;
-  subscribePath(receiver: GatekeeperAppPathReceiver): Promise<void>;
-  navigatePath(path: unknown, options?: GatekeeperAppNavigateOptions): Promise<void>;
+  ui: { hello(): Promise<string> };
 }
 
 class EmptyUi extends RpcTarget {}
+
+class NamedUi extends RpcTarget {
+  constructor(readonly name: string) {
+    super();
+  }
+  hello() {
+    return this.name;
+  }
+}
 
 class TestThemeReceiver extends RpcTarget implements GatekeeperAppThemeReceiver {
   setTheme(_theme: GatekeeperAppTheme): void {}
@@ -129,19 +142,6 @@ class TestReceiver extends RpcTarget implements GatekeeperUserSelectionReceiver 
   }
 }
 
-class TestPathReceiver extends RpcTarget implements GatekeeperAppPathReceiver {
-  paths: string[] = [];
-  disposeCount = 0;
-
-  setPath(path: string): void {
-    this.paths.push(path);
-  }
-
-  [Symbol.dispose](): void {
-    this.disposeCount++;
-  }
-}
-
 const ALICE: GatekeeperUserSelection = { ticket: "a".repeat(64), profile: { displayName: "Alice" } };
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -164,7 +164,26 @@ describe("SandboxedGatekeeperApp navigation", () => {
     picker.real = false;
   });
 
-  async function render(router: AnyRouter) {
+  // Mount the host under a router and complete the iframe's handshake, leaving `host` connected.
+  async function mountApp() {
+    const frame = {
+      iframeHtml: "<!doctype html><title>Scheduler</title>",
+      ui: new RpcStub(new EmptyUi()),
+    } as unknown as GatekeeperUiFrame;
+    const rootRoute = createRootRoute({
+      component: () => <SandboxedGatekeeperApp frame={frame} frameDocument={{ iframeHtml: frame.iframeHtml! }} documentKey="1" gatekeeperVendorId="scheduler" onCapabilityLost={() => {}} />,
+    });
+    const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
+    const gadgetRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/workspace/$id",
+    });
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    const router = createRouter({
+      history,
+      routeTree: rootRoute.addChildren([indexRoute, gadgetRoute]),
+    });
+
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -182,56 +201,6 @@ describe("SandboxedGatekeeperApp navigation", () => {
         ports: [port2],
       }),
     );
-    return iframe;
-  }
-
-  // Mount the host under a router and complete the iframe's handshake, leaving `host` connected.
-  async function mountApp() {
-    const frame = {
-      iframeHtml: "<!doctype html><title>Scheduler</title>",
-      ui: new RpcStub(new EmptyUi()),
-    } as unknown as GatekeeperUiFrame;
-    const rootRoute = createRootRoute({
-      component: () => (
-        <SandboxedGatekeeperApp frame={frame} gatekeeperVendorId="scheduler" path="/" />
-      ),
-    });
-    const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
-    const gadgetRoute = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "/workspace/$id",
-    });
-    const history = createMemoryHistory({ initialEntries: ["/"] });
-    const router = createRouter({
-      history,
-      routeTree: rootRoute.addChildren([indexRoute, gadgetRoute]),
-    });
-    const iframe = await render(router);
-    return { iframe, router };
-  }
-
-  // Mount the host the way routes/gatekeepers_.$appId.$.tsx does: one splat route hosts it and reads
-  // the app-local path from its own params.
-  async function mountRoutedApp(initialPath: string) {
-    const frame = {
-      iframeHtml: "<!doctype html><title>Context</title>",
-      ui: new RpcStub(new EmptyUi()),
-    } as unknown as GatekeeperUiFrame;
-    const rootRoute = createRootRoute({ component: Outlet });
-    const AppHost = () => {
-      const { _splat } = appRoute.useParams();
-      return <SandboxedGatekeeperApp frame={frame} gatekeeperVendorId="context" path={`/${_splat ?? ""}`} />;
-    };
-    const appRoute = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "/gatekeepers/$appId/$",
-      component: AppHost,
-    });
-    const router = createRouter({
-      history: createMemoryHistory({ initialEntries: [initialPath] }),
-      routeTree: rootRoute.addChildren([appRoute]),
-    });
-    const iframe = await render(router);
     return { iframe, router };
   }
 
@@ -473,112 +442,146 @@ describe("SandboxedGatekeeperApp navigation", () => {
     expect(router.state.location.search).toEqual({ prompt: "Create a daily brief." });
   });
 
-  it("syncs the app-local path with the URL and browser history without remounting", async () => {
-    const { iframe, router } = await mountRoutedApp("/gatekeepers/context/collections/c1");
-    const receiver = new TestPathReceiver();
-    // The current path arrives through setPath() before subscribePath() resolves.
-    await host!.subscribePath(receiver);
-    expect(receiver.paths).toEqual(["/collections/c1"]);
-    const lastPath = () => receiver.paths.at(-1);
-
-    // Segments carry any character but "/"; the URL percent-encodes them.
-    const filePath = "/collections/c1/files/guides/a b#?%.md";
-    await act(async () => {
-      await host!.navigatePath(filePath);
+  it("hands a replaced frame to a freshly loaded iframe", async () => {
+    const html = "<!doctype html><title>Scheduler</title>";
+    const frameA = { iframeHtml: html, ui: new RpcStub(new NamedUi("a")) } as unknown as GatekeeperUiFrame;
+    const frameB = { iframeHtml: html, ui: new RpcStub(new NamedUi("b")) } as unknown as GatekeeperUiFrame;
+    let setFrame!: (frame: GatekeeperUiFrame) => void;
+    function Harness() {
+      const [frame, set] = useState(frameA);
+      setFrame = set;
+      return <SandboxedGatekeeperApp frame={frame} frameDocument={{ iframeHtml: html }} documentKey={frame === frameA ? "a" : "b"} gatekeeperVendorId="scheduler" onCapabilityLost={() => {}} />;
+    }
+    const rootRoute = createRootRoute({ component: Harness });
+    const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([indexRoute]),
     });
-    expect(router.state.location.href).toBe(
-      "/gatekeepers/context/collections/c1/files/guides/a%20b%23%3F%25.md",
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<RouterProvider router={router} />));
+
+    const handshake = (iframe: HTMLIFrameElement) => {
+      const { port1, port2 } = new MessageChannel();
+      const stub = newMessagePortRpcSession<TestHost>(port1);
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { type: "handshake" },
+          origin: "null",
+          source: iframe.contentWindow,
+          ports: [port2],
+        }),
+      );
+      return stub;
+    };
+
+    const iframeA = container.querySelector("iframe")!;
+    host = handshake(iframeA);
+    await expect(host.ui.hello()).resolves.toBe("a");
+
+    await act(async () => setFrame(frameB));
+    const iframeB = container.querySelector("iframe")!;
+    expect(iframeB).not.toBe(iframeA);
+
+    const hostB = handshake(iframeB);
+    try {
+      await expect(hostB.ui.hello()).resolves.toBe("b");
+    } finally {
+      hostB[Symbol.dispose]();
+    }
+  });
+
+  it("holds the handshake of a document loaded before its frame, and connects it once the frame arrives", async () => {
+    const html = "<!doctype html><title>Scheduler</title>";
+    const frame = { iframeHtml: html, ui: new RpcStub(new NamedUi("late")) } as unknown as GatekeeperUiFrame;
+    let setFrame!: (frame: GatekeeperUiFrame | null) => void;
+    function Harness() {
+      const [current, set] = useState<GatekeeperUiFrame | null>(null);
+      setFrame = set;
+      return <SandboxedGatekeeperApp frame={current} frameDocument={{ iframeHtml: html }} documentKey="speculative" gatekeeperVendorId="scheduler" onCapabilityLost={() => {}} />;
+    }
+    const rootRoute = createRootRoute({ component: Harness });
+    const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([indexRoute]),
+    });
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<RouterProvider router={router} />));
+
+    const iframe = container.querySelector("iframe")!;
+    const { port1, port2 } = new MessageChannel();
+    host = newMessagePortRpcSession<TestHost>(port1);
+    window.dispatchEvent(
+      new MessageEvent("message", { data: { type: "handshake" }, origin: "null", source: iframe.contentWindow, ports: [port2] }),
     );
-    await vi.waitFor(() => expect(lastPath()).toBe(filePath));
-    const pushed = router.history.length;
 
-    // The current path is a no-op; replace swaps the entry rather than pushing one.
-    await act(async () => {
-      await host!.navigatePath(filePath);
-      await host!.navigatePath("/collections/c1/files/renamed.md", { replace: true });
+    await act(async () => setFrame(frame));
+    expect(container.querySelector("iframe")).toBe(iframe);
+    await expect(host.ui.hello()).resolves.toBe("late");
+  });
+
+  it("tells the owner when a relayed call fails with a do-reset error, not for ordinary errors", async () => {
+    class FlakyUi extends RpcTarget {
+      reset(): never {
+        throw Object.assign(new Error("Durable Object reset"), { durableObjectReset: true });
+      }
+      ordinary(): never {
+        throw new Error("Invalid input");
+      }
+    }
+    const frame = {
+      iframeHtml: "<!doctype html><title>Scheduler</title>",
+      ui: new RpcStub(new FlakyUi()),
+    } as unknown as GatekeeperUiFrame;
+    const onCapabilityLost = vi.fn<(frame: GatekeeperUiFrame, error: unknown) => void>();
+    const rootRoute = createRootRoute({
+      component: () => (
+        <SandboxedGatekeeperApp
+          frame={frame}
+          frameDocument={{ iframeHtml: frame.iframeHtml! }}
+          documentKey="1"
+          gatekeeperVendorId="scheduler"
+          onCapabilityLost={onCapabilityLost}
+        />
+      ),
     });
-    await vi.waitFor(() => expect(lastPath()).toBe("/collections/c1/files/renamed.md"));
-    expect(router.history.length).toBe(pushed);
-
-    // Back/Forward reach the live app through the same session, and the iframe stays mounted.
-    await act(async () => router.history.back());
-    await vi.waitFor(() => expect(lastPath()).toBe("/collections/c1"));
-    await act(async () => router.history.forward());
-    await vi.waitFor(() => expect(lastPath()).toBe("/collections/c1/files/renamed.md"));
-    expect(container!.querySelector("iframe")).toBe(iframe);
-
-    await act(async () => {
-      await host!.navigatePath("/");
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([createRoute({ getParentRoute: () => rootRoute, path: "/" })]),
     });
-    expect(router.state.location.href).toBe("/gatekeepers/context");
-    await vi.waitFor(() => expect(lastPath()).toBe("/"));
-  });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<RouterProvider router={router} />));
 
-  it.each([
-    ["a relative path", "collections/c1"],
-    ["an empty segment", "/collections//c1"],
-    ["a trailing slash", "/collections/c1/"],
-    ["a parent segment", "/collections/../admin"],
-    ["a control character", "/collections/c1\n"],
-    ["an oversized path", `/${"x".repeat(4_096)}`],
-    ["a non-string", 42],
-  ])("rejects navigation to %s without moving", async (_name, path) => {
-    const { router } = await mountRoutedApp("/gatekeepers/context/collections/c1");
-    await expect(host!.navigatePath(path)).rejects.toThrow(/gatekeeper app path/i);
-    expect(router.state.location.href).toBe("/gatekeepers/context/collections/c1");
-  });
+    const iframe = container.querySelector("iframe");
+    if (!iframe) throw new Error("Missing gatekeeper iframe");
+    const { port1, port2 } = new MessageChannel();
+    const session = newMessagePortRpcSession<{
+      ui: { reset(): Promise<void>; ordinary(): Promise<void> };
+    }>(port1);
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "handshake" },
+        origin: "null",
+        source: iframe.contentWindow,
+        ports: [port2],
+      }),
+    );
 
-  it("releases a replaced path receiver and the current one on unmount", async () => {
-    const { router } = await mountRoutedApp("/gatekeepers/context");
-    const first = new TestPathReceiver();
-    const second = new TestPathReceiver();
-    await host!.subscribePath(first);
-    await host!.subscribePath(second);
-    await vi.waitFor(() => expect(first.disposeCount).toBe(1));
+    await expect(session.ui.ordinary()).rejects.toThrow("Invalid input");
+    expect(onCapabilityLost).not.toHaveBeenCalled();
 
-    await act(async () => {
-      await host!.navigatePath("/collections/c2");
-    });
-    await vi.waitFor(() => expect(second.paths).toEqual(["/", "/collections/c2"]));
-    expect(first.paths).toEqual(["/"]);
-    expect(router.state.location.href).toBe("/gatekeepers/context/collections/c2");
-
-    await act(async () => root!.unmount());
-    root = undefined;
-    await vi.waitFor(() => expect(second.disposeCount).toBe(1));
-  });
-
-  it("delivers the current path ahead of a change that commits while the app subscribes", async () => {
-    const { router } = await mountRoutedApp("/gatekeepers/context/collections/c1");
-    const receiver = new TestPathReceiver();
-    // Until the app awaits the call, capnweb never pulls its result: this holds the window open
-    // between the host running subscribePath() and the app learning the call's outcome.
-    const subscription = host!.subscribePath(receiver);
-    await vi.waitFor(() => expect(receiver.paths).toEqual(["/collections/c1"]));
-
-    await act(async () => router.history.push("/gatekeepers/context/collections/c2"));
-    await vi.waitFor(() => expect(receiver.paths).toEqual(["/collections/c1", "/collections/c2"]));
-    await subscription;
-    expect(receiver.paths).toEqual(["/collections/c1", "/collections/c2"]);
-  });
-
-  it("keeps the Workshop's own controls out of the frame's reach", async () => {
-    await mountRoutedApp("/gatekeepers/context");
-    const pathReceiver = new TestPathReceiver();
-    await host!.subscribePath(pathReceiver);
-    const theme = await host!.subscribeTheme(new TestThemeReceiver());
-
-    // A stub forwards any name, so the frame can attempt these; the host must refuse them. An RpcPromise
-    // is callable, and expect().rejects calls a function, so wrap it in a real promise first.
-    const frameHost = host as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
-    const refusal = (call: Promise<unknown>) =>
-      expect(Promise.resolve(call)).rejects.toThrow("is not a function");
-    await refusal(frameHost.updatePath!("/collections/forged"));
-    await refusal(frameHost.updateTheme!({ mode: "dark", accentColor: null }));
-    await refusal(frameHost.dispose!());
-
-    await host!.subscribePath(pathReceiver);
-    await expect(host!.subscribeTheme(new TestThemeReceiver())).resolves.toEqual(theme);
-    expect(pathReceiver.paths).toEqual(["/", "/"]);
+    await expect(session.ui.reset()).rejects.toThrow("Durable Object reset");
+    await vi.waitFor(() => expect(onCapabilityLost).toHaveBeenCalledTimes(1));
+    expect(onCapabilityLost.mock.calls[0]![0]).toBe(frame);
+    session[Symbol.dispose]();
   });
 });

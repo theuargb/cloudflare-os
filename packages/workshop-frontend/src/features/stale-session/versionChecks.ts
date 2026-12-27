@@ -32,6 +32,17 @@ export const fetchVersions = async (): Promise<{ backend?: string; assets?: stri
 export const entryScriptOf = (page: Document): string | undefined =>
   page.querySelector('script[type="module"][src]')?.getAttribute('src') ?? undefined
 
+/** The entry script (see entryScriptOf) of the page `url` serves now; undefined when it cannot be told. Never rejects. */
+export const fetchEntryScript = async (url: string): Promise<string | undefined> => {
+  try {
+    const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+    if (!response.ok) return undefined
+    return entryScriptOf(new DOMParser().parseFromString(await response.text(), 'text/html'))
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * What this page runs and what a fresh load would serve, by one measure: the build id where
  * VERSION_PATH says it (as the router does), otherwise the entry script of the page `/` serves
@@ -41,14 +52,7 @@ export const entryScriptOf = (page: Document): string | undefined =>
 export const fetchFrontendBuilds = async (): Promise<{ own?: string; latest?: string }> => {
   const { assets } = await fetchVersions()
   if (assets !== undefined) return { own: import.meta.env.ASSETS_BUILD_ID, latest: assets }
-  try {
-    const response = await fetch('/', { cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
-    if (!response.ok) return {}
-    const page = new DOMParser().parseFromString(await response.text(), 'text/html')
-    return { own: entryScriptOf(document), latest: entryScriptOf(page) }
-  } catch {
-    return {}
-  }
+  return { own: entryScriptOf(document), latest: await fetchEntryScript('/') }
 }
 
 /** Reloads the page, picking up the newest frontend. */

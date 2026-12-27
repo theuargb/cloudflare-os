@@ -47,6 +47,8 @@ declare global {
       // them, and unset, blank, "off" or anything else leaves them off. An environment variable,
       // like ADMIN_WORKSPACE_WRITES, so that each deployment turns the feature on itself.
       FEEDBACK_REPORTS?: string;
+      // "true" on a test copy of a deployment, whose pages then say so (ServerConfig.testBase).
+      TEST_BASE?: string;
       // The fewest days a feedback report is kept from its filing, whatever admins choose: a
       // positive whole number. 90 when unset, blank or invalid. An environment variable for the
       // same reason.
