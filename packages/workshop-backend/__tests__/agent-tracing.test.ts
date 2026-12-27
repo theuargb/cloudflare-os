@@ -40,6 +40,7 @@ interface OverseerInternals {
   };
   nextChatSequence(chatId: number): number;
   commitAgentStep(...args: unknown[]): Promise<boolean>;
+  getActionContextForUser: (userId: string) => Promise<unknown>;
   startAgent(chatId: number, aiModel: AiModel, initiator: AiChatAuthorInfo,
              initiatorUserId: string): void;
   deliverAgentCallback(chatId: number, methodName: string, args: unknown[],
@@ -201,6 +202,7 @@ function startTurn(responses: (() => Response)[], {
         getCloudflareGatekeeperAccount: async () => null,
         consumeDailyLlmCall: async () => ({ withinLimits: false }),
         whoami: async () => OWNER,
+        whoamiIfExists: async () => OWNER,
         messageArrived: async () => {},
       }),
     };
@@ -415,6 +417,10 @@ describe("agent tracing", () => {
       });
       impl.users = { ...impl.users, idFromString: (id: string) => id,
         get: () => ({ getChatContext: async () => ({ profile: OWNER }) }) as never };
+      // The action is attributed to the turn's user; this workspace has no owner to resolve it by.
+      impl.getActionContextForUser = async () => ({
+        actorId: OWNER.id, actor: { displayName: OWNER.name }, isAdmin: false,
+      });
       impl.getGatekeeperFacet = async () => ({ applyAction: async () => {} });
 
       // A chat in Auto approves this action without a request: one the agent waits on applies as
@@ -599,6 +605,11 @@ describe("turn notifications", () => {
           type: "gatekeeper", vendorId: "testvendor",
           resourceUrl: "https://example.com/repo", typeUrlPattern: "https://*",
         },
+      });
+      // The action is attributed to the turn's collaborator; resolving that identity needs the
+      // sharing machinery, which these notification tests do not stand up.
+      impl.getActionContextForUser = async () => ({
+        actorId: "collaborator@example.com", actor: { displayName: "Collaborator" }, isAdmin: false,
       });
       await impl.submitAction(7, 1, {
         title: "Send", description: "", implementsRevert: false, awaitDecision: true,

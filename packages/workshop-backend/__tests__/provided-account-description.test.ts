@@ -129,7 +129,8 @@ it("shares discovery between the app list and a simultaneous direct app open", a
   }
   expect(await listing).toContainEqual(expect.objectContaining({ accountId: id }));
   expect(await direct).toContainEqual(expect.objectContaining({ accountId: id }));
-  const frame = await user.startAccountAppUi(id, { isAdmin: false });
+  const frame = await user.startAccountAppUi(id,
+      { actorId: "test-user", actor: { displayName: "test-user" }, isAdmin: false });
   expect(frame).not.toBeNull();
   frame!.ui[Symbol.dispose]();
 });
