@@ -34,6 +34,7 @@ import { hydrateUserPreferences, readUserPreference, seedUserPreferences } from 
 import { readBootSnapshot, writeBootSnapshot } from '../features/boot-snapshot/bootSnapshot'
 import { UI_LOCALE_PREFERENCE } from '@gadgets/workshop-shared/api'
 import { followPreferredUiLocale } from '../uiLocale'
+import { VoiceCallProvider } from '../features/voice/VoiceCallProvider'
 
 export const Route = createRootRoute({
   component: RootComponent,
@@ -156,10 +157,12 @@ function RootComponent() {
               <PageUpdateNotice />
               <ExpiredAccountsProvider authenticatedApi={authenticatedApi}>
                 <ReportFeedbackProvider>
+                  <VoiceCallProvider>
                   <AuthenticatedShell
                     authenticatedApi={authenticatedApi}
                     isWorkspaceEditor={isWorkspaceEditor}
                   />
+                  </VoiceCallProvider>
                 </ReportFeedbackProvider>
               </ExpiredAccountsProvider>
             </UnreadStateBridge>

@@ -9,6 +9,7 @@ import { isCloudflareLimitsEnabled } from "./ai-gateway-billing/config.js";
 import { getAuthVendorBinding } from "./auth/auth-vendors.js";
 import { adminConnectionEnabled, readAdminConfig } from "./admin-config.js";
 import { adminAccessPolicy, feedbackReportsEnabled } from "./admin-access.js";
+import { voiceModeReady } from "./voice-mode.js";
 import { siteLogoImage } from "./site-logo.js";
 
 const logger = createWorkshopLogger("workshop.deployment.config");
@@ -62,6 +63,7 @@ export async function getServerConfig(env: Cloudflare.Env): Promise<ServerConfig
     userSearchEnabled: config.userSearchEnabled,
     snapshotSharingEnabled: config.snapshotSharingEnabled,
     adminConnectionEnabled: adminConnectionEnabled(config),
+    voiceModeEnabled: config.voiceModeEnabled && voiceModeReady(env, config),
     siteName: config.siteName,
     siteLogo: siteLogoImage(config.siteLogoConfigured),
     announcement: config.announcement,

@@ -9,6 +9,8 @@ const previewAdminSettings = {
   adminWorkspaceAccess: { effective: 'metadata', chosen: 'metadata', max: 'metadata' } as const,
   adminAuditRetentionDays: { effective: 365, chosen: 365, min: 90 },
   feedbackReportRetentionDays: { effective: 90, chosen: 90, min: 90 },
+  voiceModeEnabled: false,
+  voiceModeReady: false,
   siteName: '',
   instanceInstructions: 'ACME Corp is a logistics company. Prefer metric units.',
   announcement: '',
