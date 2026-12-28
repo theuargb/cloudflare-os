@@ -159,6 +159,7 @@ describe("GatewayModels", () => {
     CF_AI_GATEWAY_ACCOUNT_ID: "account-id",
     CF_AI_GATEWAY_API_TOKEN: "gateway-token",
     CF_AI_GATEWAY_PROVIDERS: providers,
+    ...(providers.split(",").includes("semantyka") && { SEMANTYKA_API_KEY: "semantyka-key" }),
   });
   type Config = Pick<AdminConfig, "modelModes" | "addedProviders" | "providerOrder" |
       "addedModels" | "modelOrder" | "userModelsEnabled" | "modelSettings" | "defaultReasoning">;
@@ -185,9 +186,10 @@ describe("GatewayModels", () => {
       ...Object.keys(SUGGESTED_MODELS.openai),
     ]);
     // Each enabled model is listed as exactly one kind.
-    expect([...ids(models.list("language")), ...ids(models.list("decision"))].toSorted())
+    expect([...ids(models.list("language")), ...ids(models.list("decision")), ...ids(models.list("extraction"))].toSorted())
         .toEqual(ids(models.all.filter(model => model.mode === "enabled")).toSorted());
     expect(ids(models.list("decision"))).toEqual(["@cf/cloudflare/clef", "@cf/cloudflare/clef-flash"]);
+    expect(ids(models.list("extraction"))).toEqual(["@cf/cloudflare/clairic"]);
     expect(ids(models.list("language"))).toContain("claude-opus-5-5");
     expect(ids(models.list("language"))).not.toContain("gpt-6-sol");
   });
@@ -271,18 +273,18 @@ describe("GatewayModels", () => {
   });
 
   it("lists each provider's models in the admin's order, the rest after in their own", () => {
-    const hidden = "@cf/zai-org/glm-5.3-flash";
-    expect(SUGGESTED_MODELS.cloudflare[hidden]?.hidden).toBe(true);
+    const hidden = "claude-haiku-4-5";
+    expect(SUGGESTED_MODELS.anthropic[hidden]?.hidden).toBe(true);
     const models = gatewayModels({
       addedModels: ADDED,
-      // The added model first, then a hidden catalog model; a stale ID changes nothing.
-      modelOrder: { cloudflare: ["@cf/test/added", "@cf/test/removed", hidden] },
+      // The added model first; a stale ID changes nothing. Then a hidden catalog model.
+      modelOrder: { cloudflare: ["@cf/test/added", "@cf/test/removed"], anthropic: [hidden] },
     });
     // Each provider's models stay together, and other providers keep their order.
     expect(ids(models.all)).toEqual([
-      "@cf/test/added", hidden,
-      ...Object.keys(SUGGESTED_MODELS.cloudflare).filter(id => id !== hidden),
-      ...Object.keys(SUGGESTED_MODELS.anthropic), "claude-test", "claude-test-2",
+      "@cf/test/added", ...Object.keys(SUGGESTED_MODELS.cloudflare),
+      hidden, ...Object.keys(SUGGESTED_MODELS.anthropic).filter(id => id !== hidden),
+      "claude-test", "claude-test-2",
       ...Object.keys(SUGGESTED_MODELS.openai),
     ]);
     // The default model is the first one enabled.
@@ -713,6 +715,62 @@ describe("GatewayModels", () => {
       expect(getModel(tokenless(), read!.resolve(GEMINI)!.config, USER).model.id).toBe(GEMINI);
       expect(getModel(tokenless(), read!.resolve("claude-opus-5-5")!.config, USER).model.id)
           .toBe("claude-opus-5-5");
+    });
+
+    describe("Semantyka", () => {
+      const SEMANTYKA_ENV = { SEMANTYKA_API_KEY: "semantyka-key" };
+      const SEMANTYKA_IDS = ["peak/enei-1"];
+
+      it("refuses an environment that lists it without a key", () => {
+        expect(() => new AiGatewayConfig(env({
+          CF_AI_GATEWAY_ACCOUNT_ID: "account-id", CF_AI_GATEWAY_API_TOKEN: "gateway-token",
+          CF_AI_GATEWAY_PROVIDERS: "anthropic,semantyka", SEMANTYKA_API_KEY: undefined,
+        }))).toThrow("CF_AI_GATEWAY_PROVIDERS lists semantyka, which needs SEMANTYKA_API_KEY.");
+      });
+
+      it("is neither shown nor enabled on a deployment with no key, even if an admin added it", () => {
+        const deployment = env({
+          CF_AI_GATEWAY_ACCOUNT_ID: "account-id", CF_AI_GATEWAY_API_TOKEN: "gateway-token",
+          CF_AI_GATEWAY_PROVIDERS: "anthropic",
+        });
+        const models = new GatewayModels(new AiGatewayConfig(deployment),
+            { ...NO_CONFIG, addedProviders: ["semantyka"] });
+        expect([...models.providers]).toEqual(["anthropic"]);
+        expect(models.providerSettings.map(({ provider }) => provider)).toEqual(CATALOG_ORDER);
+        expect(models.get("peak/enei-1")).toBeUndefined();
+        expect(() => models.assertAddable({
+          provider: "semantyka", id: "semantyka/extra", name: "Extra", contextWindow: 1000,
+        })).toThrow('Provider "semantyka" is not enabled on this deployment.');
+      });
+
+      it("offers Enei 1 and keeps the Flash model hidden", () => {
+        const models = gatewayModels({}, "semantyka");
+        expect(ids(models.list("language"))).toEqual(SEMANTYKA_IDS);
+        expect(models.get("peak/enei-1-flash")).toMatchObject(
+            { mode: "hidden", defaultMode: "hidden" });
+        expect(models.resolve("peak/enei-1-flash")?.config).toMatchObject(
+            { provider: "semantyka", model: "peak/enei-1-flash" });
+        expect(models.resolve("peak/enei-1")?.config.provider).toBe("semantyka");
+      });
+
+      it("is enabled by an admin on a deployment that has a key, and listed first", () => {
+        const models = new GatewayModels(
+            new AiGatewayConfig(gatewayEnv("anthropic,semantyka")),
+            { ...NO_CONFIG, addedProviders: ["semantyka"] });
+        expect(models.providerSettings[0]).toStrictEqual(
+            { provider: "semantyka", enabledBy: "environment" });
+
+        const admin = new GatewayModels(
+            new AiGatewayConfig(env({
+              ...SEMANTYKA_ENV, CF_AI_GATEWAY_ACCOUNT_ID: "account-id",
+              CF_AI_GATEWAY_API_TOKEN: "gateway-token", CF_AI_GATEWAY_PROVIDERS: "anthropic",
+            })),
+            { ...NO_CONFIG, addedProviders: ["semantyka"] });
+        expect(admin.providerSettings[0]).toStrictEqual(
+            { provider: "semantyka", enabledBy: "admin" });
+        expect(ids(admin.list("language"))).toEqual(
+            expect.arrayContaining([...SEMANTYKA_IDS, "claude-opus-5-5"]));
+      });
     });
   });
 

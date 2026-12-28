@@ -1,27 +1,35 @@
 import { useCallback, useState } from 'react'
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
-import { formatAsideRef, isApp, itemPage, validateAsideParam } from '@/aside/asideItems'
+import { formatAsideRef, isApp, itemPage, spotFor, validateAsideParam } from '@/aside/asideItems'
+import { ChatLibraryPicker } from '@/aside/ChatLibraryPicker'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
-import type { ChatAttachment, ConnectionItem, OutputItem } from '@/chat/chatItems'
+import { paneFocus } from '@/aside/PaneFocus'
+import type { ChatAttachment, ConnectionItem, ItemFocus, OutputItem } from '@/chat/chatItems'
 import { ChatPane } from '@/chat/ChatPane'
 import { useApproveCreation } from '@/connections/ApproveCreation'
 import { SetUpConnection, type ConnectionRequest } from '@/connections/SetUpConnection'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
+import { setChatPinned } from '@/workspaces/pinnedChats'
+import { recentChatKey } from '@/workspaces/recentChats'
 
 /**
  * One chat in a workspace, and what is shown beside it (`?open=`, see `asideItems`), which the
- * frame lays out (`_app`).
+ * frame lays out (`_app`): at the spot `?at=` names, where it is a gadget whose page said where
+ * the user was in it.
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId')({
   params: {
-    parse: ({ workspaceId, chatId }) => {
+    parse: ({ chatId }) => {
       const id = Number(chatId)
       if (!Number.isSafeInteger(id) || id < 0) throw notFound()
-      return { workspaceId, chatId: id }
+      return { chatId: id }
     },
-    stringify: ({ workspaceId, chatId }) => ({ workspaceId, chatId: String(chatId) }),
+    stringify: ({ chatId }) => ({ chatId: String(chatId) }),
   },
-  validateSearch: (search: Record<string, unknown>): { open?: string } => ({ open: validateAsideParam(search.open) }),
+  validateSearch: (search: Record<string, unknown>): { open?: string; at?: string } => {
+    const open = validateAsideParam(search.open)
+    return { open, at: spotFor(search, open) }
+  },
   component: WorkspaceChat,
 })
 
@@ -39,6 +47,19 @@ function WorkspaceChat() {
   )
   const openOutput = useCallback(
     (output: OutputItem) => aside.show(formatAsideRef({ kind: 'output', workpieceId: output.workpieceId }), { workspaceId, chatId }),
+    [aside, workspaceId, chatId],
+  )
+  const openConnection = useCallback(
+    ({ gatekeeperId, item }: { gatekeeperId: number; item?: string }) => aside.show(formatAsideRef({ kind: 'connection', gatekeeperId, item }), { workspaceId, chatId }),
+    [aside, workspaceId, chatId],
+  )
+  // What a sent message says its sender was looking at: the gadget beside the chat, at that spot,
+  // which the composer then offers again, as the message has it.
+  const openFocus = useCallback(
+    ({ gadgetId, spot }: ItemFocus) => {
+      paneFocus.open(workspaceId, { gadgetId, spot })
+      aside.show(formatAsideRef({ kind: 'output', workpieceId: gadgetId }), { workspaceId, chatId }, spot?.anchor)
+    },
     [aside, workspaceId, chatId],
   )
   const outputHref = useCallback(
@@ -67,14 +88,18 @@ function WorkspaceChat() {
       }
       onOpenAgent={(agentKey) => navigate({ to: '/workspace/$workspaceId/agent/$agentKey', params: { workspaceId, agentKey } })}
       // To its workspace's page, which lists what is left, in the deleted chat's place in the history.
-      onDeleted={() =>
-        navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { open: carryAside(preferences, router.state.location.search.open, { workspaceId }) }, replace: true })
-      }
+      onDeleted={() => {
+        setChatPinned(preferences, { key: recentChatKey(workspaceId, chatId), title: '' }, false)
+        void navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { open: carryAside(preferences, router.state.location.search.open, { workspaceId }) }, replace: true })
+      }}
       onOpenSettings={() =>
         navigate({ to: '/workspace/$workspaceId/chat/$chatId/settings', params: { workspaceId, chatId }, search: {}, state: { fromChat: true } })
       }
+      headerEnd={<ChatLibraryPicker workspaceId={workspaceId} chatId={chatId} />}
       onOpenAttachment={openAttachment}
       onOpenOutput={openOutput}
+      onOpenConnection={openConnection}
+      onOpenFocus={openFocus}
       outputHref={outputHref}
       onSetUpConnection={setUpConnection}
       onApproveCreation={approveCreation}
@@ -86,7 +111,10 @@ function WorkspaceChat() {
         workspaceId={workspaceId}
         request={setUp.request}
         open={setUp.open}
-        onOpenChange={(open) => setSetUp((current) => current && { ...current, open })}
+        // Only its own: one whose Add lands after the dialog was dismissed, and another request
+        // set up, leaves that one open.
+        onOpenChange={(open) => setSetUp((current) =>
+          current?.request.requestId === setUp.request.requestId ? { ...current, open } : current)}
       />
     )}
     </>

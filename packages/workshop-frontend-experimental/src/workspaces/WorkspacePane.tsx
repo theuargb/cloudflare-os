@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
+import { motion } from 'motion/react'
 import { PlusSignIcon, UserAdd01Icon } from '@/components/icons'
-import type { OutputSummary } from '@gadgets/workshop-shared/api'
+import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import type { AsideItem } from '@/aside/asideItems'
 import { runsWantingAttention, type Agent } from '@/automations/agents'
 import { AGENT_DRAFT, AUTOMATION_DRAFT } from '@/automations/startDrafts'
@@ -11,15 +12,15 @@ import { WorkspaceCost } from '@/blocks/WorkspaceCost'
 import { WorkspaceCrumb } from '@/blocks/WorkspaceCrumb'
 import { WorkspaceIconPicker } from '@/blocks/WorkspaceIconPicker'
 import { AvatarStack } from '@/components/AvatarStack'
-import { Button, EditableTitle, HeaderBubble, PageLayout, Tabs, useNarrowScreen } from '@gadgets/ui'
+import { Button, EditableTitle, HeaderBubble, PageLayout, Tabs, useMotionTransition, useNarrowScreen } from '@gadgets/ui'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useHandler } from '@/hooks/useHandler'
 import { useNow } from '@/hooks/useNow'
+import { useSharedHero } from '@/hooks/useSharedHero'
 import { useUnread } from '@/notifications/UnreadContext'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
-import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { SharedAppPane } from './SharedAppPane'
@@ -31,14 +32,17 @@ import { WorkspaceLibraryList } from './WorkspaceLibraryList'
 import { WorkspaceMemberList } from './WorkspaceMemberList'
 import { WorkspaceOptionsTab } from './WorkspaceOptionsTab'
 import { WorkspaceStandingApprovals } from './WorkspaceStandingApprovals'
-import { useRemoveWorkspace, useRenameWorkspace, useWorkspaces } from './WorkspacesContext'
-import { setWorkspaceLook, useWorkspaceLooks } from './useWorkspaceLooks'
+import { WorkspaceStorageNotice } from './WorkspaceStorageNotice'
+import { useRemoveWorkspace, useRenameWorkspace, useSetWorkspaceLook, useWorkspaces } from './WorkspacesContext'
+import { useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
 import { membersOnly, workspaceMembers } from './workspaceMembers'
 import { attentionCount, attentionOf } from './activity/overview'
 import { useWorkspaceActivity } from './activity/useWorkspaceActivity'
 import { WorkspaceHistory } from './activity/WorkspaceHistory'
 import { removalOf } from './workspaceRemoval'
+import { useFeedbackReportsShown, useReportFeedback } from '@/feedbackReports/FeedbackReportsContext'
+import { reportAccessOf } from '@/feedbackReports/reportContext'
 import { useWorkspaceSummaries } from './WorkspaceSummariesContext'
 import { useWorkspaceChats } from './useWorkspaceChats'
 
@@ -72,13 +76,15 @@ export type WorkspacePaneProps = {
   /** An output's own page, which sharing it from its row's more menu lets people in to. */
   outputHref?: (output: OutputSummary) => string
   /** Goes to an output's settings, from its row's more menu. */
-  onOpenSettings?: (output: OutputSummary) => void
+  onOpenSettings?: (output: OutputSummary, pickingIcon?: boolean) => void
   /** Opens an app on its own page, for someone who can only use the workspace's apps shared with them. */
   onOpenOutput: (output: OutputSummary) => void
   /** Goes to the Library, where what was shared with the viewer is. */
   onOpenLibrary: () => void
   /** Starts a chat in the workspace, with `draft` written in its composer where something is to be asked for, to be finished before it is sent. */
   onNewChat: (draft?: string) => void
+  /** Starts a chat in the workspace that makes one of `format`, as the Library's New does. Left out, its Library tab's New starts a chat. */
+  onMakeAs?: (format: BlueprintOutput) => void
   /** The workspace's address, which inviting people copies and its link lets anyone in to. Left out, nobody is invited from here. */
   link?: string
   /** Leaves the page once the workspace has been deleted, or removed from the viewer's list. */
@@ -107,7 +113,7 @@ export const WorkspacePane = ({ onOpenOutput, onOpenLibrary, ...props }: Workspa
   return <MemberWorkspacePane {...props} />
 }
 
-const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHref, onOpenAgent, agentHref, onOpenItem, itemHref, outputHref, onOpenSettings, onNewChat, link, onRemoved, inviteRequested = false, onInviteHandled }: Omit<WorkspacePaneProps, 'onOpenOutput' | 'onOpenLibrary'>) => {
+const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHref, onOpenAgent, agentHref, onOpenItem, itemHref, outputHref, onOpenSettings, onNewChat, onMakeAs, link, onRemoved, inviteRequested = false, onInviteHandled }: Omit<WorkspacePaneProps, 'onOpenOutput' | 'onOpenLibrary'>) => {
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
   const title = workspace?.title
@@ -115,7 +121,6 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   const narrow = useNarrowScreen()
   const devMode = useDevMode()
   const look = useWorkspaceLooks()[workspaceId]
-  const preferences = usePreferences()
 
   const { user } = useApi()
   const sharing = useSharing(workspaceId, true)
@@ -143,6 +148,8 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   // Whether the viewer owns it, from its own metadata once read and the list's until then.
   const metadata = shared?.metadata ?? workspace
   const removal = metadata && removalOf(metadata)
+  const reportFeedback = useReportFeedback()
+  const feedbackShown = useFeedbackReportsShown()
   const removeWorkspace = useRemoveWorkspace()
 
   const agents = useWorkspaceAgents(workspaceId)
@@ -173,8 +180,11 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   })
 
   const renameWorkspace = useRenameWorkspace()
+  const setLook = useSetWorkspaceLook()
   // Why the last new title was not kept.
   const [headingProblem, setHeadingProblem] = useState<string>()
+  const { ref: heroRef, carried: heroCarried } = useSharedHero(workspace ? `workspace-hero:${workspaceId}` : undefined)
+  const tabsEnter = useMotionTransition({ duration: 0.28, ease: [0.22, 1, 0.36, 1] })
   const connection = useConnectionNotice()
   const unread = useUnread()
   // Its marks clear as the account says they have.
@@ -187,7 +197,11 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
     })
   }
   const changeLook = (next: WorkspaceLook) => {
-    if (!connection?.blocked()) setWorkspaceLook(preferences, workspaceId, next)
+    setHeadingProblem(undefined)
+    if (connection?.blocked()) return
+    setLook(workspaceId, next).catch((error: unknown) => {
+      setHeadingProblem(`Couldn’t change the workspace’s icon: ${error instanceof Error ? error.message : String(error)}`)
+    })
   }
 
   return (
@@ -225,21 +239,30 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
       )}
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 pb-8">
-        <div className="flex flex-col items-center gap-2 pt-8 text-center">
-          {/* Its icon, which opens what it can be drawn as. That is the viewer's own, so anyone may choose. */}
-          {workspace
-            ? <WorkspaceIconPicker label={workspaceLabel(workspace.title)} look={look} onLookChange={changeLook} />
-            : <WorkspaceIcon label="" />}
-          <span className="mt-3 -mb-2 text-sm text-kumo-subtle">Workspace</span>
-          {/* Its own heading, which can be renamed by whoever may build in it. */}
-          <h1 className="flex max-w-full justify-center text-xl font-medium text-kumo-default">
-            {workspace && workspace.role !== 'use'
-              ? <EditableTitle value={workspace.title} onRename={rename} aria-label="Workspace title" placeholder="Untitled workspace" className="text-center" />
-              : <span className="px-2.5 py-1">{title || 'Workspace'}</span>}
-          </h1>
-          {headingProblem && <p role="alert" className="text-base text-kumo-subtle">{headingProblem}</p>}
+        <div className="flex flex-col items-center pt-8 text-center">
+          <div ref={heroRef} className="flex max-w-full flex-col items-center gap-2">
+            {/* Its icon, which opens what it can be drawn as. It is the workspace's, for everyone, as its title is. */}
+            {workspace
+              ? <WorkspaceIconPicker label={workspaceLabel(workspace.title)} look={look} onLookChange={changeLook} />
+              : <WorkspaceIcon label="" />}
+            <span className="mt-3 -mb-2 text-sm text-kumo-subtle">Workspace</span>
+            {/* Its own heading, which can be renamed by whoever may build in it. */}
+            <h1 className="flex max-w-full justify-center text-xl font-medium text-kumo-default">
+              {workspace && workspace.role !== 'use'
+                ? <EditableTitle value={workspace.title} onRename={rename} aria-label="Workspace title" placeholder="Untitled workspace" className="text-center" />
+                : <span className="px-2.5 py-1">{title || 'Workspace'}</span>}
+            </h1>
+          </div>
+          {headingProblem && <p role="alert" className="mt-2 text-base text-kumo-subtle">{headingProblem}</p>}
+          {/* How full it is, once it is filling up. */}
+          <WorkspaceStorageNotice storageBytes={workspace?.storageBytes} className="mt-3 max-w-full" />
         </div>
-        <Tabs value={tab} onValueChange={onTabChange} tabs={tabs} aria-label="Workspace" className="gap-6">
+        <motion.div
+          initial={heroCarried ? { opacity: 0, y: 12 } : false}
+          animate={{ opacity: 1, y: 0 }}
+          transition={tabsEnter}
+        >
+          <Tabs value={tab} onValueChange={onTabChange} tabs={tabs} aria-label="Workspace" className="gap-6">
           <Tabs.Panel value="chats" className="flex flex-col gap-8">
             <WorkspaceChatList
               workspaceId={workspaceId}
@@ -265,7 +288,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
             />
           </Tabs.Panel>
           <Tabs.Panel value="library" className="flex flex-col gap-8">
-            <WorkspaceLibraryList workspaceId={workspaceId} onOpenItem={onOpenItem} itemHref={itemHref} outputHref={outputHref} onOpenSettings={onOpenSettings} onMake={() => onNewChat()} />
+            <WorkspaceLibraryList workspaceId={workspaceId} onOpenItem={onOpenItem} itemHref={itemHref} outputHref={outputHref} onOpenSettings={onOpenSettings} onMake={(format) => (format && onMakeAs ? onMakeAs(format) : onNewChat())} />
           </Tabs.Panel>
           <Tabs.Panel value="automations" className="flex flex-col gap-8">
             <AutomationsTab
@@ -287,6 +310,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
               title={title ?? ''}
               onMarkRead={markRead}
               ids={devMode ? [{ title: 'Workspace ID', value: workspaceId }] : undefined}
+              onReportFeedback={feedbackShown ? () => reportFeedback({ workspace: { id: workspaceId, access: reportAccessOf(metadata), title } }) : undefined}
               removal={removal && {
                 kind: removal,
                 others: standing ? everyone.length - 1 : undefined,
@@ -296,7 +320,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
                 },
               }}
             />
-            {builds && <WorkspaceStandingApprovals key={workspaceId} workspaceId={workspaceId} />}
+            {builds && <WorkspaceStandingApprovals key={workspaceId} workspaceId={workspaceId} restricted={workspace.containsRestrictedData} />}
             {/* To look something up in rather than to check, so here rather than a tab of its own. */}
             <section aria-labelledby="workspace-activity-log" className="flex flex-col gap-4">
               <WorkspaceHistory
@@ -309,6 +333,7 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
             </section>
           </Tabs.Panel>
         </Tabs>
+        </motion.div>
       </div>
       {canInvite && (
         <ShareWorkspaceDialog

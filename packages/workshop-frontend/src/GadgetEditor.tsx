@@ -36,7 +36,6 @@ import {
   BlueprintOutput,
   WorkpiecesSubscriber,
   NotificationMute,
-  MessageFocus,
   AiChatMetadata,
   SNAPSHOT_SHARING_ERROR_CODES,
   getSnapshotSharingErrorCode,
@@ -56,6 +55,7 @@ import GadgetUI from './GadgetUI'
 import GadgetUseView from './GadgetUseView'
 import Connections from './Connections'
 import Activity, { type ActivityView } from './Activity'
+import type { ChatWithChanges } from './features/approvals/chatsWithChanges'
 import { useAutoApprovalChannel } from './features/approvals/autoApprovalChannel'
 import { CountBadge } from './components/CountBadge'
 import ActivityNotifications from './ActivityNotifications'
@@ -80,14 +80,20 @@ import { UpdateFromBlueprintDialog } from './features/blueprint-updates/UpdateFr
 import { useBlueprintUpdateAvailable } from './features/blueprint-updates/useBlueprintUpdateAvailable'
 import { reportVisibleChat } from './features/notifications/visibleChat'
 import { WorkspaceNotificationsMenu } from './features/notifications/WorkspaceNotificationsMenu'
+import { ReportFeedbackItem } from './features/feedback-reports/ReportFeedbackItem'
+import type { ReportFeedbackContext } from './features/feedback-reports/ReportFeedbackHost'
+import { reportWorkspaceAccess } from './features/feedback-reports/reportWorkspaceAccess'
 import { logRpcFailure } from './rpcErrors'
 import TopBarNotice from './TopBarNotice'
+import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import { WorkspaceStorageBanner } from './features/workspace-storage/WorkspaceStorageBanner'
 import { WorkspaceStorageIndicator } from './features/workspace-storage/WorkspaceStorageIndicator'
 import { WorkshopButton, WorkshopIconButton, WorkshopInput } from './components/WorkshopControls'
 import { useActionEntries, useActions } from './useActions'
 import { ConnectionPreviewPane } from './features/connection-preview/ConnectionPreviewPane'
-import { previewKey, previewOffers, type ConnectionPreview } from './features/connection-preview/connectionPreview'
+import {
+  itemFocusOf, previewAt, previewKey, previewOffers, type ConnectionPreview,
+} from './features/connection-preview/connectionPreview'
 import { ClosedPreviewsMenu } from './features/connection-preview/ClosedPreviewsMenu'
 import { useAutoOpenConnectionPreview } from './features/connection-preview/useAutoOpenConnectionPreview'
 import { usePendingConnectionPreviews } from './features/connection-preview/usePendingConnectionPreviews'
@@ -96,14 +102,17 @@ import DeleteConfirmationDialog from './components/DeleteConfirmationDialog'
 import ReconnectingChip from './components/ReconnectingChip'
 import WorkspaceOpenErrorPage from './components/WorkspaceOpenErrorPage'
 import { observerOpenFailureMessage, useWorkspaceOpen } from './useWorkspaceOpen'
+import { useWorkspaceAddress, useWorkspaceId } from './workspaceUrlIds'
 import { reportIssue } from './errorReporting'
 import GadgetExportMenu from './GadgetExportMenu'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from './components/menuStyles'
 import { isImeComposing } from './keyboardEvent'
+import type { TitledFocus } from './features/gadget-focus/paneFocus'
 import { useFocusUrl, withWorkpiece } from './features/gadget-focus/useFocusUrl'
 import { usePaneFocus } from './features/gadget-focus/usePaneFocus'
 import { ChatTokenIndex } from './features/chat/agents/chatTokenIndex'
 import { FullscreenExitHint } from './components/FullscreenExitHint'
+import { serverText } from './serverText'
 
 const NO_GADGETS: ReadonlySet<WorkpieceId> = new Set()
 
@@ -208,7 +217,7 @@ function formatHeaderCost(cost: number) {
 function rightTabs(summary: WorkpieceSummary | undefined): { value: RightTab; label: string }[] {
   if (summary?.type === 'worktree') return [{ value: 'code', label: 'Code' }]
   return [
-    { value: 'app', label: formatOf(summary?.output).noun },
+    { value: 'app', label: serverText(formatOf(summary?.output).noun) },
     { value: 'code', label: 'Code' },
     { value: 'connections', label: 'Connections' },
   ]
@@ -397,16 +406,14 @@ const WORKSPACE_TRANSITION_MS = 200
 
 const isBrowser = typeof window !== 'undefined'
 
-// Below Tailwind's `md` breakpoint the chat and the workspace pane take turns filling the screen
-// (the `max-md:` classes in the layout below), where above it they sit side by side. The query is
-// the one `max-md:` compiles to, so the two agree at fractional widths and at any root font size.
-const SINGLE_PANE_QUERY = '(width < 48rem)'
-const isSinglePaneLayout = () => window.matchMedia?.(SINGLE_PANE_QUERY).matches ?? false
-// For what renders by the layout, so it follows a rotation or a resize across the breakpoint.
-const subscribeToSinglePaneLayout = (onChange: () => void) => {
-  const query = window.matchMedia?.(SINGLE_PANE_QUERY)
-  query?.addEventListener('change', onChange)
-  return () => query?.removeEventListener('change', onChange)
+// Below 48rem of editor width (the `@3xl` container size) the chat and the workspace pane take turns
+// filling the editor (the `@max-3xl:` classes in the layout below), where above it they sit side by
+// side. The editor is a size container, so a narrow host (a side panel) gets the single-pane layout
+// like a phone does; this check reads the same width.
+function isSinglePaneLayout(root: HTMLElement | null): boolean {
+  if (!root) return window.matchMedia?.('(width < 48rem)').matches ?? false
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  return root.getBoundingClientRect().width < 48 * rem
 }
 
 function clampChatWidth(width: number) {
@@ -467,14 +474,30 @@ function NoGadgetPlaceholder({ height }: { height: string }) {
 // ─── component ────────────────────────────────────────────────────────────────
 
 export default function GadgetEditor() {
-  const params = useParams({ strict: false }) as { id?: string }
-  const id = params.id
+  const params = useParams({ strict: false }) as { id?: string; urlId?: string }
+  // Set on a link to one gadget (/gadget/<urlId>; see routes/gadget.$id.tsx), which names it
+  // by its url id (GadgetSummary.urlId) and opens it alone, as a "use" session whatever the
+  // visitor's access (see AuthenticatedApi.openGadget()), so that being given the rest of the
+  // workspace never takes the gadget away.
+  const linkedUrlId = params.urlId ?? null
+  // What the address names the workspace by: its id, or its url id (see workspaceUrlIds.ts). A
+  // link to one gadget names no workspace.
+  const routeId = linkedUrlId === null ? params.id : undefined
+  const namedWorkspaceId = useWorkspaceId(routeId)
+  const address = useWorkspaceAddress(routeId)
   const navigate = useNavigate()
+  // The editor's size container (see isSinglePaneLayout).
+  const editorRootRef = useRef<HTMLDivElement>(null)
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
   const publicApi = useRpcStub()
 
-  const { chat: chatParam, agent: agentParam, w: workpieceParam, at: atParam, showChat: showChatParam } =
-    useSearch({ strict: false }) as { chat?: number; agent?: number; w?: number; at?: string; showChat?: true }
+  const search = useSearch({ strict: false }) as { chat?: number; agent?: number; w?: number; at?: string; showChat?: true }
+  // A link reads only the spot in its gadget (validated by its route): the workspace's own
+  // parameters would act on the workspace, which the link doesn't open (?showChat= would even
+  // navigate there), and the router passes them through whatever the route validates.
+  const { chat: chatParam, agent: agentParam, w: workpieceParam, showChat: showChatParam } =
+    linkedUrlId === null ? search : {}
+  const atParam = search.at
   const urlChatId = chatParam !== undefined ? chatParam : null
   const agentChatId = agentParam !== undefined ? agentParam : null
   const urlWorkpieceId = workpieceParam !== undefined ? workpieceParam : null
@@ -487,8 +510,18 @@ export default function GadgetEditor() {
   // subscribeToWorkpieces(). `workpiecesReady` flips once the initial listing has arrived.
   const [workpieces, setWorkpieces] = useState<Map<WorkpieceId, WorkpieceSummary>>(new Map())
   const [workpiecesReady, setWorkpiecesReady] = useState(false)
-  // The workspace the per-workspace state was last reset for.
-  const [resetWorkspaceId, setResetWorkspaceId] = useState(id)
+  // The session whose listing was on screen when a gadget link's Try again reopened it: until
+  // another one lists, or the open fails, the link is being looked at again.
+  const [linkRetryFrom, setLinkRetryFrom] = useState<typeof overseer>(null)
+  // The gadget a link to one gadget names, once listed. Everyone, the owner included, is listed
+  // that gadget alone, if their access includes it.
+  const linkedGadgetId = useMemo(() => {
+    if (linkedUrlId === null) return null
+    for (const w of workpieces.values()) {
+      if (w.type === 'gadget' && w.urlId === linkedUrlId) return w.id
+    }
+    return null
+  }, [linkedUrlId, workpieces])
   const knownWorkpieceIdsRef = useRef<Set<WorkpieceId> | null>(null)
   // GadgetClient stub for the currently-selected gadget workpiece. Per-gadget operations (UI
   // bundle, RPC connection, bindings, blueprints) go through this stub. Null while the workspace
@@ -508,9 +541,31 @@ export default function GadgetEditor() {
   const [titleInput, setTitleInput] = useState('')
 
   const rpcConnectionLost = useConnectionLost()
+  const session = useWorkspaceOpen({
+    target: linkedUrlId !== null ? { gadget: linkedUrlId }
+      : routeId !== undefined ? { workspace: routeId } : undefined,
+    authenticatedApi,
+    onMetadata: nextMetadata => {
+      if (!isEditingTitleRef.current) setTitleInput(nextMetadata.title)
+    },
+    onShareKeyConsumed: () => {
+      // The server has answered for the key, a moment after the page opened: only the key leaves
+      // the address, which says what the page has come to show since.
+      navigate({ to: '.', search: true, replace: true })
+    },
+    onInvalidShareKey: () => {
+      toasts.add({ title: 'Invalid or expired share link.', variant: 'error' })
+    },
+  })
+  // The workspace's id, which everything here is keyed by. The address says it, unless it names
+  // the workspace by a url id this browser hasn't seen, or has forgotten since it was opened (as
+  // another tab trims or signs out), or names one gadget alone: then the session says, once open,
+  // and nothing uses the session before it has, so that what is loaded is always a known
+  // workspace's.
+  const id = routeId !== undefined ? namedWorkspaceId ?? session.workspaceId : session.workspaceId
+  const overseer = id === undefined ? null : session.overseer
+  const metadata = id === undefined ? null : session.metadata
   const {
-    overseer,
-    metadata,
     error,
     connectionLost,
     observerConfig,
@@ -518,25 +573,15 @@ export default function GadgetEditor() {
     retry: retryOpen,
     cancelObserverConfig,
     updateTitle,
-  } = useWorkspaceOpen({
-    id,
-    authenticatedApi,
-    onMetadata: nextMetadata => {
-      if (!isEditingTitleRef.current) setTitleInput(nextMetadata.title)
-    },
-    onShareKeyConsumed: () => {
-      // Keep the gadget a link to one gadget opens on; drop the rest of the address.
-      if (id) navigate({
-        to: '/workspace/$id',
-        params: { id },
-        search: urlWorkpieceId === null ? {} : { w: urlWorkpieceId, at: atParam },
-        replace: true,
-      })
-    },
-    onInvalidShareKey: () => {
-      toasts.add({ title: 'Invalid or expired share link.', variant: 'error' })
-    },
-  })
+  } = session
+  // The workspace the per-workspace state was last reset for.
+  const [resetWorkspaceId, setResetWorkspaceId] = useState(id)
+  // An address that names the workspace by its id is rewritten in place, once a session has said
+  // its url id, as the route writes every address from then on (see routes/workspace.$id.tsx).
+  useEffect(() => {
+    if (address === undefined || address === routeId) return
+    void navigate({ to: '.', search: true, hash: true, replace: true })
+  }, [address, routeId, navigate])
   const [userInfo, setUserInfo] = useState<AiChatAuthorInfo | null>(null)
 
   // The workspace-level flag covers reopen failures; the socket-level flag covers the outage
@@ -548,7 +593,8 @@ export default function GadgetEditor() {
   // interacting with the gadget's deployed UI. We render the minimal use-only view for them (see
   // the early return below). Editor-only RPCs are fired speculatively regardless of role: the
   // restricted overseer denies the ones that matter and returns inert results for the two
-  // telemetry subscriptions this component opens, so no client-side gating is needed here.
+  // telemetry subscriptions this component opens, so no client-side gating is needed here. On a
+  // gadget link everyone gets that overseer, the owner included.
   const isUseOnly = metadata?.role === 'use'
 
   // ── layout ───────────────────────────────────────────────────────────────────
@@ -668,6 +714,8 @@ export default function GadgetEditor() {
   // base and the current epoch's recorded changes, plumbed from the chat subscription into the
   // code view, which layers them over the per-pin commit-derived doc base.
   const [chatChanges, setChatChanges] = useState<ChatCodeChanges | undefined>(undefined)
+  // For the Activity page's review tab.
+  const [chatsWithChanges, setChatsWithChanges] = useState<readonly ChatWithChanges[]>([])
   // The selected chat's live (unmaterialized) change row stream, stable per chat; the code view
   // subscribes to it rather than reading rows through renders (see ChatLiveChangeRows).
   const [liveRows, setLiveRows] = useState<ChatLiveChangeRows | undefined>(undefined)
@@ -696,6 +744,8 @@ export default function GadgetEditor() {
   // AiChatMetadata.proposedChangeWorkpieces): drives per-gadget draft previews below.
   const [selectedChatProposedWorkpieces, setSelectedChatProposedWorkpieces] =
     useState<readonly WorkpieceId[]>([])
+  // Whether the selected chat is forked, which puts a connection's preview on its branch.
+  const [selectedChatForked, setSelectedChatForked] = useState(false)
   const selectedChatId = urlChatId
   const chatListReady = chatCount !== null
   const singleInitialChat = chatCount === 1 && hasChatZero
@@ -779,13 +829,15 @@ export default function GadgetEditor() {
       .map(w => w.id)
   ), [allGadgets, workingChatId])
 
-  const selectedWorkpieceId = useMemo(() => selectWorkpiece({
+  // A link to one gadget shows that gadget, whatever the workspace was last left on.
+  const selectedWorkpieceId = useMemo(() => linkedUrlId !== null ? linkedGadgetId : selectWorkpiece({
     urlWorkpieceId,
     view: workspaceView,
     visibleWorkpieces,
     visibleGadgets,
     defaultGadgetId: metadata?.defaultGadgetId,
-  }), [urlWorkpieceId, workspaceView, visibleWorkpieces, visibleGadgets, metadata?.defaultGadgetId])
+  }), [linkedUrlId, linkedGadgetId, urlWorkpieceId, workspaceView, visibleWorkpieces, visibleGadgets,
+    metadata?.defaultGadgetId])
   // For leaving the pane's view without moving the selection. The workspace reset clears it, so a
   // view built before the next render can't name the previous workspace's workpiece.
   const selectedWorkpieceIdRef = useRef(selectedWorkpieceId)
@@ -821,9 +873,10 @@ export default function GadgetEditor() {
 
   // Lazily normalize legacy "open" preferences once the accepted app list is known. Draft apps
   // remain session-only until accepted; at that point this effect persists them automatically.
-  // A worktree is never persisted: it is chat-scoped and has no app.
+  // A worktree is never persisted: it is chat-scoped and has no app. A link to one gadget shows
+  // it alone, never the editor, so leaves the editor's saved pane as it was.
   useEffect(() => {
-    if (!id || !workpiecesReady || workspaceView?.mode !== 'app') return
+    if (!id || linkedUrlId !== null || !workpiecesReady || workspaceView?.mode !== 'app') return
 
     if (workspaceView.appId !== undefined) {
       const chosen = workpieces.get(workspaceView.appId)
@@ -846,7 +899,7 @@ export default function GadgetEditor() {
       setWorkspaceView(normalized)
       persistWorkspaceView(id, normalized)
     }
-  }, [id, workpiecesReady, workspaceView, workpieces, allGadgets, metadata?.defaultGadgetId])
+  }, [id, linkedUrlId, workpiecesReady, workspaceView, workpieces, allGadgets, metadata?.defaultGadgetId])
 
   // The stub for the selected gadget arrives via an effect; during a switch it briefly lags the
   // selection, in which case gadget-dependent views render their empty states for a frame.
@@ -964,7 +1017,8 @@ export default function GadgetEditor() {
   // Show the selected chat's draft only when it proposes changes to the *selected* gadget: a
   // chat that touched some other gadget would otherwise run this one as a needlessly separate
   // chat-scoped instance with identical code (the backend applies the same per-gadget rule in
-  // getGadgetFacetFetcher).
+  // getGadgetFacetFetcher). The list is of the gadgets that run on the chat's branch
+  // (AiChatMetadata.branchGadgets), by the same rule as the backend's.
   const previewChatId =
     workingChatId !== null && selectedGadgetId !== null &&
         selectedChatProposedWorkpieces.includes(selectedGadgetId)
@@ -1057,7 +1111,8 @@ export default function GadgetEditor() {
   // ── focus ─────────────────────────────────────────────────────────────────────
   const focusUrl = useFocusUrl({
     workspaceId: id,
-    urlWorkpieceId,
+    // The gadget `at` is a spot in: the one `w` names, or the one a link to one gadget does.
+    urlWorkpieceId: linkedUrlId === null ? urlWorkpieceId : linkedGadgetId,
     at: atParam,
     selectedGadgetId,
     // A use-only view has no chats, and no pending gadgets to wait for. The editor stays mounted
@@ -1069,25 +1124,58 @@ export default function GadgetEditor() {
       // Writing the selected gadget's `w` is not arriving with it, so it mustn't reopen a pane the
       // user closed.
       if (changes.w !== undefined) openedWorkpieceParamRef.current = changes.w
+      // On the page it is on: a link to one gadget stays one, its gadget named by its path.
+      const written = linkedUrlId === null ? changes : { at: changes.at }
       navigate({
-        to: '/workspace/$id',
-        params: { id: id! },
-        search: (prev: Record<string, unknown>) => ({ ...prev, ...changes }),
+        to: '.',
+        search: (prev: Record<string, unknown>) => ({ ...prev, ...written }),
         // Keeps #fullscreen.
         hash: true,
         replace: true,
       })
     },
   })
-  const singlePane = useSyncExternalStore(subscribeToSinglePaneLayout, isSinglePaneLayout, () => false)
+  // The editor's own width decides (see isSinglePaneLayout), so a resize of a side-panel host counts too.
+  const singlePane = useSyncExternalStore(
+    useCallback((onChange: () => void) => {
+      const el = editorRootRef.current
+      if (!el) return () => {}
+      const observer = new ResizeObserver(onChange)
+      observer.observe(el)
+      return () => observer.disconnect()
+    }, []),
+    () => isSinglePaneLayout(editorRootRef.current),
+    () => false,
+  )
   const {
-    uiFocus: gadgetFocus, paneFocus, onFocusOpened, onWorkpieceSelected, onWorkspaceChange: forgetPaneFocus,
+    uiFocus: gadgetFocus, paneFocus: gadgetPaneFocus, latestOfferId: gadgetLatestOffer, onFocusOpened,
+    onWorkpieceSelected, onWorkspaceChange: forgetPaneFocus,
   } = usePaneFocus({
     uiFocus: focusUrl,
     gadget: selectedGadgetSummary,
     pane: !showFullEditor ? null : showingActivity ? 'activity' : 'workpiece',
     singlePane,
   })
+  // A connection's preview is drawn in a gadget's place, in the activity pane's, and is offered
+  // as one: by its connection, which is what the agent knows.
+  const previewFocus = usePreviewFocus(id)
+  const previewPane = usePaneFocus({
+    uiFocus: connectionPreview ? previewFocus.focusOf(connectionPreview) : undefined,
+    gadget: connectionPreview ? {
+      id: connectionPreview.gatekeeperId,
+      title: connectionPreview.connectionTitle ?? connectionPreview.title,
+    } : undefined,
+    pane: !showFullEditor ? null : showingActivity ? 'workpiece' : 'activity',
+    singlePane,
+    picks: true,
+    // The item, named as the preview is: by the item's name, or by its connection's once a sent
+    // message's chip reopens it.
+    item: connectionPreview ? itemFocusOf(connectionPreview) : undefined,
+  })
+  const forgetPreviewFocus = previewPane.onWorkspaceChange
+  const paneFocus = previewPane.paneFocus ?? gadgetPaneFocus
+  // A message sent turns down the offers either pane has made, whether one is shown or not.
+  const latestFocusOffer = Math.max(gadgetLatestOffer, previewPane.latestOfferId)
 
   const openActivity = useCallback((initialView: ActivityView) => {
     setWorkspaceTransitionEnabled(true)
@@ -1102,25 +1190,39 @@ export default function GadgetEditor() {
     openActivity(activityView)
     setConnectionPreview(preview)
   }, [openActivity, activityView])
+  // The user's own opening of a preview asks for its focus again, as picking a gadget does.
+  const offerPreviewFocus = previewPane.onWorkpieceSelected
+  const pickConnectionPreview = useCallback((preview: ConnectionPreview) => {
+    openConnectionPreview(preview)
+    offerPreviewFocus()
+  }, [openConnectionPreview, offerPreviewFocus])
 
   // One asking for each stay in a workspace, where a connection's number means one connection.
   const offersPreview = useMemo(
     () => previewOffers(() => authenticatedApi.listGatekeeperVendors()), [authenticatedApi, id])
-  const dismissConnectionPreview = useAutoOpenConnectionPreview(overseerStub, id, preview => {
-    // With one pane, opening the preview would take the chat away from someone typing in it.
-    if (!isSinglePaneLayout()) openConnectionPreview(preview)
-  }, offersPreview, discarded => {
-    // Its connection went with the draft: its preview closes, in the pane or behind the chat.
-    if (connectionPreview?.gatekeeperId !== discarded) return
+  // A connection gone from a workspace is offered no more there, and takes its preview with it, in
+  // the pane or behind the chat. Read at call time: a deletion started under one preview may finish
+  // under another, or once the editor shows another workspace, which numbers its connections afresh.
+  const connectionGoneRef = useRef<(workspaceId: string | undefined, gatekeeperId: WorkpieceId) => void>(() => {})
+  connectionGoneRef.current = (workspaceId, gatekeeperId) => {
+    if (workspaceId !== id) return
+    offersPreview.deleted(gatekeeperId)
+    if (connectionPreview?.gatekeeperId !== gatekeeperId) return
     if (showingActivity) closeWorkspacePane()
     setConnectionPreview(null)
-  })
+  }
+  const dismissConnectionPreview = useAutoOpenConnectionPreview(overseerStub, id, preview => {
+    // With one pane, opening the preview would take the chat away from someone typing in it.
+    if (!isSinglePaneLayout(editorRootRef.current)) openConnectionPreview(preview)
+  }, offersPreview, discarded => {
+    // Its connection went with the draft.
+    connectionGoneRef.current(id, discarded)
+  }, workingChatId)
 
   // A preview that is closed while its connection has changes waiting can be opened again.
   const shownPreview = showingActivity && connectionPreview ? previewKey(connectionPreview) : undefined
-  const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview)
+  const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview, workingChatId)
   const closedPreviews = pendingPreviews.filter(preview => previewKey(preview) !== shownPreview)
-  const previewFocus = usePreviewFocus(id)
 
   const closeWorkspacePane = useCallback(() => {
     if (!showingActivity) {
@@ -1261,6 +1363,7 @@ export default function GadgetEditor() {
 
   useEffect(() => {
     setChatChanges(undefined)
+    setChatsWithChanges([])
     setLiveRows(undefined)
     setStreamingActiveFileState(null)
     setHasCode(null)
@@ -1268,6 +1371,7 @@ export default function GadgetEditor() {
     setHasChatZero(false)
     setAnyChatProposedWorkpieces([])
     setSelectedChatProposedWorkpieces([])
+    setSelectedChatForked(false)
     setWorkspaceView(getStoredWorkspaceView(id))
     selectedWorkpieceIdRef.current = null
     setConnectionPreview(null)
@@ -1282,20 +1386,22 @@ export default function GadgetEditor() {
     setUserNavigatedToList(false)
     setGadgetToDelete(null)
     forgetPaneFocus()
+    forgetPreviewFocus()
     setResetWorkspaceId(id)
-  }, [id, forgetPaneFocus])
+  }, [id, forgetPaneFocus, forgetPreviewFocus])
 
   // ?showChat (a notification's "Open task") asks to see the chat, not merely select it: full-screen
   // preview covers it, and on a phone so does the pane. Declared after the reset above, so arriving
   // from another workspace beats its stored view; dropped once honoured, so the next request for
-  // the same chat works too.
+  // the same chat works too. Not before the workspace is known, which an address with a url id
+  // this browser hasn't seen leaves to its session: the reset for it comes then.
   useEffect(() => {
-    if (!showChatParam) return
+    if (!showChatParam || id === undefined) return
     exitGadgetFullscreen()
-    if (isSinglePaneLayout()) setWorkspaceVisibility('closed')
+    if (isSinglePaneLayout(editorRootRef.current)) setWorkspaceVisibility('closed')
     navigate({
       to: '/workspace/$id',
-      params: { id: id! },
+      params: { id },
       search: (prev: Record<string, unknown>) => ({ ...prev, showChat: undefined }),
       replace: true,
     })
@@ -1306,7 +1412,7 @@ export default function GadgetEditor() {
   useEffect(() => {
     if (!chatRendered || isGadgetFullscreen || shownChatId === null) return
     const chat = { workspaceId: id!, chatId: shownChatId }
-    return reportVisibleChat(() => showFullEditor && isSinglePaneLayout() ? null : chat)
+    return reportVisibleChat(() => showFullEditor && isSinglePaneLayout(editorRootRef.current) ? null : chat)
   }, [chatRendered, isGadgetFullscreen, shownChatId, id, showFullEditor])
 
   // ── the workspace's chats ────────────────────────────────────────────────────
@@ -1408,18 +1514,20 @@ export default function GadgetEditor() {
   // A gadget may navigate the user only while it is what the user sees: the pane is open on the
   // app tab, or the gadget is full screen. The gadget stays mounted behind the chat list, Activity
   // and the other tabs, and there `isVisible` alone would still let it.
+  // Whether the selected gadget's pane is shown at all, whichever of its tabs is open: a gadget
+  // closed back to the chat keeps its id, so the editor can reopen it.
+  const gadgetPaneShown = isGadgetFullscreen || (showFullEditor && !paneShowsActivity)
   const shownGadget = {
     workspaceId: id,
     gadgetId: selectedGadgetId,
-    onScreen: activeTab === 'app' &&
-      (isGadgetFullscreen || (showFullEditor && !paneShowsActivity)),
+    onScreen: activeTab === 'app' && gadgetPaneShown,
   }
   const shownGadgetRef = useRef(shownGadget)
   shownGadgetRef.current = shownGadget
   const showChat = (chatId: number) => {
     exitGadgetFullscreen()
     navigateToChat(chatId)
-    if (isSinglePaneLayout()) setWorkspaceVisibility('closed')
+    if (isSinglePaneLayout(editorRootRef.current)) setWorkspaceVisibility('closed')
   }
   const showChatRef = useRef(showChat)
   showChatRef.current = showChat
@@ -1514,6 +1622,7 @@ export default function GadgetEditor() {
       initial => {
         setWorkpieces(initial)
         setWorkpiecesReady(true)
+        setLinkRetryFrom(from => from === overseer ? from : null)
       },
     )
     overseer.stub
@@ -1669,12 +1778,13 @@ export default function GadgetEditor() {
       navigate, id])
 
   // ── workpiece picker handlers ───────────────────────────────────────────────────
-  const handleSelectWorkpiece = useCallback((workpieceId: WorkpieceId) => {
+  // Opens `tab`, by default the workpiece's app, or a worktree's code since that is all it has.
+  const openWorkpiece = useCallback((workpieceId: WorkpieceId, tab?: RightTab) => {
     if (isAgentActive) userPickedWorkpieceThisTurnRef.current = true
     const picked = workpieces.get(workpieceId)
     // Picking a workpiece is a deliberate move to its view, so the turn must not pull the tab
-    // back. A worktree has only Code.
-    handleTabSelect(picked?.type === 'worktree' ? 'code' : 'app')
+    // back.
+    handleTabSelect(tab ?? (picked?.type === 'worktree' ? 'code' : 'app'))
     setWorkspaceVisibility('open', workpieceId)
     // Picking the gadget is a return to it, so the composer offers it again. A deleted one's card
     // leaves another selected, which the user hasn't picked.
@@ -1696,12 +1806,46 @@ export default function GadgetEditor() {
       }),
     })
   }, [id, navigate, isAgentActive, setWorkspaceVisibility, workpieces, handleTabSelect, onWorkpieceSelected])
+  const handleSelectWorkpiece = useCallback(
+    (workpieceId: WorkpieceId) => openWorkpiece(workpieceId), [openWorkpiece])
+  const handleOpenWorkpieceCode = useCallback(
+    (workpieceId: WorkpieceId) => openWorkpiece(workpieceId, 'code'), [openWorkpiece])
+  const workpieceOf = useCallback(
+    (workpieceId: WorkpieceId) => workpieces.get(workpieceId), [workpieces])
+
+  // The workspace shown, for an answer that comes after it may have changed.
+  const workspaceRef = useRef(id)
+  workspaceRef.current = id
+  // How many focus chips have been opened, for an answer that comes after a later one was.
+  const focusOpens = useRef(0)
+
+  // The preview a sent message's focus chip was on, at its spot.
+  const openPreviewFocus = async (focus: TitledFocus) => {
+    // Not reached yet, which is not the preview gone.
+    if (!overseerStub) return
+    const opened = focusOpens.current
+    const preview = await previewAt(
+      focus, connectionPreview ? [connectionPreview, ...pendingPreviews] : pendingPreviews,
+      () => offersPreview(overseerStub, { gatekeeperId: focus.gadgetId }),
+    ).catch(() => undefined)
+    // The answer is of the workspace asked, and another numbers its connections from the same
+    // start; and the pane is the last chip's to send.
+    if (workspaceRef.current !== id || focusOpens.current !== opened) return
+    if (!preview) {
+      toasts.add({ title: 'That is no longer available', variant: 'info' })
+      return
+    }
+    openConnectionPreview(preview)
+    if (focus.spot) previewFocus.send(preview, focus.spot.anchor)
+    previewPane.onFocusOpened(focus)
+  }
 
   // A sent message's focus chip. The gadget may since have been deleted, or be a draft this chat
-  // can't show, and then there is nothing to open.
-  const handleOpenFocus = (focus: MessageFocus) => {
+  // can't show, and then there is nothing to open. Anything else it names is a connection.
+  const handleOpenFocus = (focus: TitledFocus) => {
+    focusOpens.current++
     if (!visibleGadgets.some(g => g.id === focus.gadgetId)) {
-      toasts.add({ title: 'That gadget is no longer available', variant: 'info' })
+      void openPreviewFocus(focus)
       return
     }
     if (isAgentActive) userPickedWorkpieceThisTurnRef.current = true
@@ -1855,8 +1999,23 @@ export default function GadgetEditor() {
       subject={observerConfig.subject}
     />
   )
-  // Gone if it was deleted while shared, which closes its dialog.
-  const sharedGadget = sharedGadgetId === null ? undefined : allGadgets.find(g => g.id === sharedGadgetId)
+  // Gone if it was deleted while shared (or still a provisional chat draft), which closes its dialog.
+  const sharedGadget = sharedGadgetId === null
+    ? undefined
+    : allGadgets.find(g => g.id === sharedGadgetId && g.chatId === undefined)
+
+  // Where a report filed from this editor says its reporter was: one value, which the user menu
+  // in the top bar and the phone menu's item both hand on. The chat is the one shown, a spawned
+  // agent's when one is open over the working chat. A worktree is not a gadget, so with one open
+  // the report names none.
+  const reportAccess = reportWorkspaceAccess(metadata)
+  const reportContext = useMemo<ReportFeedbackContext>(() => ({
+    ...(id !== undefined && { workspace: { id, access: reportAccess, title: metadata?.title } }),
+    ...(shownChatId !== null && { chatId: shownChatId }),
+    // Only a gadget that is open beside the chat: one closed back to it is no longer what the
+    // reporter is looking at.
+    ...(selectedGadgetId !== null && gadgetPaneShown && { gadgetId: selectedGadgetId }),
+  }), [id, reportAccess, metadata?.title, shownChatId, selectedGadgetId, gadgetPaneShown])
 
   // ── error / loading states ────────────────────────────────────────────────────
   if (error?.kind === 'open') {
@@ -1914,6 +2073,18 @@ export default function GadgetEditor() {
           gadgetFocus={gadgetFocus}
           gadgets={visibleGadgets}
           onSelectGadget={handleSelectWorkpiece}
+          // A link's session lists what it may open as it opens, so access given since is found
+          // by opening it again.
+          empty={linkedUrlId === null
+            ? { message: 'This workspace has no gadgets yet.' }
+            : {
+                message: 'This gadget isn’t available to you.',
+                onRetry: () => {
+                  setLinkRetryFrom(overseer)
+                  retryOpen()
+                },
+                retrying: linkRetryFrom !== null && error === null,
+              }}
           // A lost connection breaks the stub too; reconnecting reopens the gadget.
           gadgetOpenFailure={!showReconnecting && gadgetOpenFailure?.id === selectedGadgetId
             ? gadgetOpenFailure.message
@@ -1941,7 +2112,7 @@ export default function GadgetEditor() {
   const mobileMoreActive = showFullEditor && !paneShowsActivity && activeTab !== mobilePrimaryTab
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
+    <div ref={editorRootRef} className="@container relative flex h-full flex-col overflow-hidden bg-kumo-base">
       {/* ═══ TOP BAR ════════════════════════════════════════════════════════════ */}
       <div
         className="relative flex items-center justify-between px-4 sm:px-6 backdrop-blur-md border-b border-kumo-line flex-shrink-0 gap-3"
@@ -1974,19 +2145,19 @@ export default function GadgetEditor() {
                   if (e.key === 'Escape') handleCancelEdit()
                 }}
                 autoFocus
-                className="!h-9 w-[min(14rem,45vw)] bg-kumo-tint text-[16px] leading-5 font-medium md:!h-7 md:text-[14px]"
+                className="!h-9 w-[min(14rem,45vw)] bg-kumo-tint text-[16px] leading-5 font-medium @3xl:!h-7 @3xl:text-[14px]"
               />
               <WorkshopIconButton
                 onClick={handleSaveTitle}
                 disabled={!titleInput.trim()}
-                className="!h-9 !w-9 hover:text-kumo-brand disabled:opacity-30 md:!h-7 md:!w-7"
+                className="!h-9 !w-9 hover:text-kumo-brand disabled:opacity-30 @3xl:!h-7 @3xl:!w-7"
                 aria-label="Save workspace title"
               >
                 <Check size={14} />
               </WorkshopIconButton>
               <WorkshopIconButton
                 onClick={handleCancelEdit}
-                className="!h-9 !w-9 md:!h-7 md:!w-7"
+                className="!h-9 !w-9 @3xl:!h-7 @3xl:!w-7"
                 aria-label="Cancel title edit"
               >
                 <X size={14} />
@@ -1995,9 +2166,9 @@ export default function GadgetEditor() {
           ) : (
             <div className="flex items-center gap-1 min-w-0">
               <span className="text-[14px] leading-5 font-medium tracking-[-0.25px] text-kumo-default truncate">
-                {metadata.title}
+                {serverText(metadata.title)}
               </span>
-              <span className="hidden md:inline-flex">
+              <span className="hidden @3xl:inline-flex">
                 <WorkshopIconButton
                   onClick={() => setIsEditingTitle(true)}
                   className="!h-7 !w-7 flex-shrink-0"
@@ -2018,7 +2189,7 @@ export default function GadgetEditor() {
         </div>
 
         {/* Right: presence, cost, workspace, share, blueprints */}
-        <div className="hidden flex-shrink-0 items-center gap-1 md:flex">
+        <div className="hidden flex-shrink-0 items-center gap-1 @3xl:flex">
           <GadgetPresence
             overseer={overseer.stub}
             authenticatedApi={authenticatedApi}
@@ -2037,7 +2208,7 @@ export default function GadgetEditor() {
             restricted={metadata?.containsRestrictedData === true}
           />
 
-          <ClosedPreviewsMenu previews={closedPreviews} onOpen={openConnectionPreview} />
+          <ClosedPreviewsMenu previews={closedPreviews} onOpen={pickConnectionPreview} />
 
           {showReconnecting && <ReconnectingChip />}
 
@@ -2069,7 +2240,11 @@ export default function GadgetEditor() {
               }
             />
             <DropdownMenu.Content className={MENU_CONTENT} style={MENU_POSITIONER_STYLE}>
-              <DropdownMenu.Item onClick={() => setBlueprintModalOpen(true)} className={MENU_ITEM}>
+              <DropdownMenu.Item
+                disabled={selectedGadgetSummary?.chatId !== undefined}
+                onClick={() => setBlueprintModalOpen(true)}
+                className={MENU_ITEM}
+              >
                 Publish as blueprint…
               </DropdownMenu.Item>
               {!builtFromScratch && (
@@ -2100,9 +2275,9 @@ export default function GadgetEditor() {
           {metadata.storageBytes !== undefined && (
             <WorkspaceStorageIndicator storageBytes={metadata.storageBytes} />
           )}
-          <span className="md:hidden">{showReconnecting && <ReconnectingChip />}</span>
+          <span className="@3xl:hidden">{showReconnecting && <ReconnectingChip />}</span>
           {/* Desktop reaches Export from the gadget pane's tab bar, which is hidden on phones. */}
-          <span className="md:hidden">
+          <span className="@3xl:hidden">
             <GadgetExportMenu
               gadget={selectedGadgetStub}
               gadgetTitle={selectedGadgetSummary?.title ?? 'Gadget'}
@@ -2110,11 +2285,12 @@ export default function GadgetEditor() {
               saveScope={gadgetSaveScope}
             />
           </span>
-          <UserMenu />
+          <ExpiredGatekeepersButton />
+          <UserMenu report={reportContext} />
         </div>
       </div>
 
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-kumo-line bg-kumo-base px-2 md:hidden">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-kumo-line bg-kumo-base px-2 @3xl:hidden">
         <button
           type="button"
           onClick={() => setWorkspaceVisibility('closed')}
@@ -2218,6 +2394,7 @@ export default function GadgetEditor() {
                   prev?.workspaceId === workspaceMute.workspaceId ? { ...prev, mute } : prev)}
               />
             )}
+            <ReportFeedbackItem context={reportContext} opener={mobileMenuButtonRef} />
             {/* App-only actions are left out for a worktree rather than shown disabled, as the
                 desktop header leaves out its full-screen button. */}
             {selectedWorkpieceSummary?.type !== 'worktree' && (
@@ -2230,7 +2407,7 @@ export default function GadgetEditor() {
                   Share gadget
                 </DropdownMenu.Item>
                 <DropdownMenu.Item
-                  disabled={!selectedGadgetStub}
+                  disabled={!selectedGadgetStub || selectedGadgetSummary?.chatId !== undefined}
                   onClick={() => setBlueprintModalOpen(true)}
                   className={MENU_ITEM}
                 >
@@ -2281,7 +2458,7 @@ export default function GadgetEditor() {
           <div
             role="progressbar"
             aria-label="Agent working"
-            className="absolute left-0 z-10 h-0 max-md:!right-0 max-md:!top-0"
+            className="absolute left-0 z-10 h-0 @max-3xl:!right-0 @max-3xl:!top-0"
             style={{ top: simpleMode ? 0 : TABBAR_H, right: outputRailWidth }}
           >
             <div className="absolute left-0 right-0 h-0.5 bg-kumo-fill overflow-hidden">
@@ -2292,7 +2469,7 @@ export default function GadgetEditor() {
 
         {/* ── LEFT: Chat pane ──────────────────────────────────────────────────── */}
         <div
-          className={`flex flex-col flex-shrink-0 max-md:!w-full ${showFullEditor ? 'max-md:hidden' : ''} ${workspaceTransitionClass} ${showFullEditor ? 'border-r border-kumo-line' : ''}`}
+          className={`flex flex-col flex-shrink-0 @max-3xl:!w-full ${showFullEditor ? '@max-3xl:hidden' : ''} ${workspaceTransitionClass} ${showFullEditor ? 'border-r border-kumo-line' : ''}`}
           style={{
             width: showFullEditor
               ? chatWidth
@@ -2307,6 +2484,8 @@ export default function GadgetEditor() {
                   workspaceId={id}
                   overseer={overseer.stub}
                   restricted={metadata?.containsRestrictedData === true}
+                  modeReadOnly={isUseOnly}
+                  ownsWorkspace={metadata !== null && !metadata.owner}
                   selectedChatId={shownChatId}
                   codeChatId={paneChatId}
                   returnChatId={agentChatId !== null ? workingChatId : null}
@@ -2335,12 +2514,17 @@ export default function GadgetEditor() {
                   onAgentActiveChange={handleAgentActiveChange}
                   autoApproval={autoApproval}
                   onViewActivity={openActivity}
-                  connectionPreviews={{ offered: pendingPreviews, onOpen: openConnectionPreview }}
+                  connectionPreviews={{ offered: pendingPreviews, onOpen: pickConnectionPreview }}
                   onAnyChatProposedChangesChange={setAnyChatProposedWorkpieces}
+                  onChatsWithChangesChange={setChatsWithChanges}
                   onSelectedChatProposedChangesChange={setSelectedChatProposedWorkpieces}
+                  onSelectedChatForkedChange={setSelectedChatForked}
                   onOpenGadget={handleSelectWorkpiece}
+                  onOpenWorkpieceCode={handleOpenWorkpieceCode}
+                  workpieceOf={workpieceOf}
                   outputOfWorkpiece={outputOfWorkpiece}
                   paneFocus={paneFocus}
+                  latestFocusOffer={latestFocusOffer}
                   onOpenFocus={handleOpenFocus}
                 />
               </div>
@@ -2363,7 +2547,7 @@ export default function GadgetEditor() {
 
         {/* ── Resize handle ───────────────────────────────────────────────────── */}
         <div
-          className={`relative z-10 flex-shrink-0 touch-none cursor-col-resize overflow-visible bg-kumo-line max-md:hidden ${workspaceTransitionClass}`}
+          className={`relative z-10 flex-shrink-0 touch-none cursor-col-resize overflow-visible bg-kumo-line @max-3xl:hidden ${workspaceTransitionClass}`}
           style={{ width: showFullEditor ? 1 : 0 }}
           onPointerDown={handleResizePointerDown}
           onPointerMove={handleResizePointerMove}
@@ -2376,7 +2560,7 @@ export default function GadgetEditor() {
 
         {/* ── RIGHT: App / Code / Connections tabs ───────────────────────────── */}
         <div
-          className={`flex flex-shrink-0 min-w-0 overflow-hidden bg-kumo-base max-md:!w-full max-md:!opacity-100 ${!showFullEditor ? 'max-md:hidden' : ''} ${workspaceTransitionClass}`}
+          className={`flex flex-shrink-0 min-w-0 overflow-hidden bg-kumo-base @max-3xl:!w-full @max-3xl:!opacity-100 ${!showFullEditor ? '@max-3xl:hidden' : ''} ${workspaceTransitionClass}`}
           style={{
             width: showFullEditor ? `calc(100% - ${chatWidth}px - 1px)` : 0,
             opacity: showFullEditor ? 1 : 0,
@@ -2384,7 +2568,7 @@ export default function GadgetEditor() {
         >
           <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
           <div
-            className="hidden flex-shrink-0 items-center gap-2 border-b border-kumo-line px-3 md:flex"
+            className="hidden flex-shrink-0 items-center gap-2 border-b border-kumo-line px-3 @3xl:flex"
             style={{ height: TABBAR_H }}
           >
             <div className="flex min-w-0 flex-1 items-center overflow-hidden">
@@ -2464,7 +2648,7 @@ export default function GadgetEditor() {
                   aria-label="Enter full screen"
                   title={activeTab === 'app'
                     ? 'Full screen'
-                    : `Full screen is available in ${formatOf(selectedGadgetSummary?.output).noun} view`}
+                    : `Full screen is available in ${serverText(formatOf(selectedGadgetSummary?.output).noun)} view`}
                   onClick={enterGadgetFullscreen}
                   disabled={activeTab !== 'app'}
                 >
@@ -2486,7 +2670,7 @@ export default function GadgetEditor() {
 
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {paneShowsActivity && !panePreview && (
-              <div className="flex h-11 items-center gap-1 overflow-x-auto border-b border-kumo-line px-2 md:hidden">
+              <div className="flex h-11 items-center gap-1 overflow-x-auto border-b border-kumo-line px-2 @3xl:hidden">
                 {ACTIVITY_TABS.map(tab => (
                   <PaneTab
                     key={tab.value}
@@ -2500,17 +2684,18 @@ export default function GadgetEditor() {
             )}
             {panePreview && (
               // The header above is the wide layout's: here the preview says what it is of.
-              <div className="flex h-11 flex-shrink-0 items-center gap-2 border-b border-kumo-line px-3 md:hidden">
+              <div className="flex h-11 flex-shrink-0 items-center gap-2 border-b border-kumo-line px-3 @3xl:hidden">
                 <div className="flex min-w-0 flex-1 items-center overflow-hidden">{previewLabel}</div>
               </div>
             )}
-            {panePreview && overseer && (
+            {panePreview && overseer && previewPane.uiFocus && (
               <div className="min-h-0 flex-1">
                 <ConnectionPreviewPane
                   key={`${previewKey(panePreview)} ${previewsCreated}`}
                   overseer={overseer.stub}
                   preview={panePreview}
-                  focus={previewFocus(panePreview)}
+                  chat={workingChatId === null ? null : { id: workingChatId, forked: selectedChatForked }}
+                  focus={previewPane.uiFocus}
                   onCreated={created => {
                     setConnectionPreview(created)
                     setPreviewsCreated(count => count + 1)
@@ -2529,6 +2714,12 @@ export default function GadgetEditor() {
                   view={activityView}
                   onViewChange={setActivityView}
                   autoApproval={autoApproval}
+                  chats={chatsWithChanges}
+                  onOpenChat={chatId => {
+                    navigateToChat(chatId)
+                    // The chat is where its changes are accepted; on a phone the pane hides it.
+                    if (isSinglePaneLayout(editorRootRef.current)) setWorkspaceVisibility('closed')
+                  }}
                 />
               </div>
             )}
@@ -2603,6 +2794,7 @@ export default function GadgetEditor() {
                   onConnectionsChange={() => setUiReloadTrigger(t => t + 1)}
                   isVisible={activeTab === 'connections'}
                   onHasGatekeepersChange={setHasBindings}
+                  ownsWorkspace={metadata !== null && !metadata.owner}
                 />
               ) : (
                 <NoGadgetPlaceholder height="100%" />
@@ -2615,7 +2807,7 @@ export default function GadgetEditor() {
         </div>
 
         {showOutputRail && (
-          <div className="flex flex-shrink-0 max-md:hidden">
+          <div className="flex flex-shrink-0 @max-3xl:hidden">
             <WorkpiecePicker
               gadgets={allGadgets}
               worktrees={allWorktrees}
@@ -2646,10 +2838,12 @@ export default function GadgetEditor() {
               overseer={overseer.stub}
               metadata={metadata}
               target={sharedGadget
-                ? { kind: 'gadget', gadgetId: sharedGadget.id, title: sharedGadget.title }
+                ? { kind: 'gadget', gadgetId: sharedGadget.id, urlId: sharedGadget.urlId, title: sharedGadget.title }
                 : { kind: 'workspace' }}
               currentUser={userInfo}
               authenticatedApi={authenticatedApi}
+              // Of the workspace the deletion was started in, which may no longer be the one shown.
+              onConnectionDeleted={gatekeeperId => connectionGoneRef.current(id, gatekeeperId)}
             />
           )}
           {selectedGadgetStub && (
@@ -2678,7 +2872,7 @@ export default function GadgetEditor() {
                 navigateToChat(chatId)
                 // The proposal is in the chat, with whatever the agent says of it, and so is the
                 // way to accept it. Where a pane hides the chat, selecting it is not showing it.
-                if (isSinglePaneLayout()) setWorkspaceVisibility('closed')
+                if (isSinglePaneLayout(editorRootRef.current)) setWorkspaceVisibility('closed')
               }}
             />
           )}
@@ -2688,7 +2882,7 @@ export default function GadgetEditor() {
       <DeleteConfirmationDialog
         open={deleteDialogOpen}
         title="Delete workspace?"
-        description={<>This removes <span className="font-medium text-kumo-default">{metadata.title}</span>. You can&apos;t undo this.</>}
+        description={<>This removes <span className="font-medium text-kumo-default">{serverText(metadata.title)}</span>. You can&apos;t undo this.</>}
         isDeleting={isDeleting}
         onOpenChange={setDeleteDialogOpen}
         onConfirm={handleDeleteConfirm}

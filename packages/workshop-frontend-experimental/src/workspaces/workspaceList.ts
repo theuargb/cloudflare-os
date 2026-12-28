@@ -44,7 +44,6 @@ const ORDERS: WorkspaceOrder[] = [
 
 // Those with anything unread (by id), as far as the account has said.
 const filtersFor = (unread: ReadonlySet<string>): ListFilter<Workspace>[] => [
-  { id: 'starred', label: 'Pinned', test: ({ pinned }) => pinned === true },
   { id: 'unread', label: 'Unread', test: ({ id }) => unread.has(id) },
   // Whose it is: a workspace with an owner is somebody else's.
   { id: 'mine', label: 'Mine', facet: 'owner', test: ({ owner }) => owner === undefined },
@@ -60,5 +59,6 @@ export const workspaceList = (
 ): ListViewSpec<Workspace, WorkspaceOrder> => ({
   orders: ORDERS,
   filters: filtersFor(unread),
+  startsAs: 'cards',
   searchText: (workspace) => [workspaceTitle(workspace), workspace.owner?.name].filter(Boolean).join(' '),
 })

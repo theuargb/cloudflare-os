@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { ChatComposer } from "../features/chat/composer/ChatComposer";
+import { newCapsuleGatekeeper } from "../features/chat/composer/useComposerResources";
 import MeshBackground from "../components/MeshBackground";
 import HomeTaskSuggestions from "../components/AppShell/HomeTaskSuggestions";
 import { UpdateAvailableNotice } from "../features/deployment-updates/UpdateAvailableNotice";
@@ -13,17 +14,21 @@ import {
   AiChatAuthorInfo,
   ChatMessageOptions,
   SlashCommandRequest,
+  ChatMode,
 } from "@gadgets/workshop-shared/api";
 import {
   cacheModels,
   getCachedModels,
+  newChatMode,
   getStoredSelectedModel,
   persistSelectedModel,
+  storeChatMode,
   syncSelectedModel,
 } from "../modelSelection";
 import { useDocumentTitle } from "../useDocumentTitle";
 import { homePromptFromSearch } from "../homePrompt";
 import { composerDraftStorageKey } from "../features/chat/composer/draft/composerDraft";
+import { useVoiceCall } from "../features/voice/useVoiceCall";
 
 type HomeSearch = {
   prompt?: string;
@@ -49,7 +54,7 @@ function HomePage() {
   return <HomePageContent prompt={Route.useSearch().prompt} />;
 }
 
-export function HomePageContent({ prompt }: HomeSearch) {
+export function HomePageContent({ prompt, send }: { prompt?: string; send?: true }) {
   useDocumentTitle("Home");
 
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi();
@@ -64,14 +69,27 @@ export function HomePageContent({ prompt }: HomeSearch) {
     () => getStoredSelectedModel(userId, models),
   );
   const [modelsLoading, setModelsLoading] = useState(models.length === 0);
+  // The mode the chat starts in: the one the user last started a chat in, until they choose
+  // another, which is remembered once the chat starts.
+  const [modeChoice, setModeChoice] = useState<ChatMode | null>(null);
+  // The chat starts in a workspace made for it, which has read no restricted data.
+  const mode = newChatMode(userId, false, modeChoice);
   // Bumped each time a task suggestion is picked; the composer re-seeds its text off the nonce.
   const [seed, setSeed] = useState<{ text: string; nonce: number } | null>(null);
 
+  // The prompt a page or app passed: sent at once with `send`, otherwise seeded into the composer.
+  const [pending, setPending] = useState<string | null>(null);
+  const sentRef = useRef<string | null>(null);
   useEffect(() => {
     if (!prompt) return;
-    setSeed((previous) => ({ text: prompt, nonce: (previous?.nonce ?? 0) + 1 }));
-    navigate({ to: "/", search: {}, replace: true });
-  }, [navigate, prompt]);
+    if (send) {
+      sentRef.current = null;
+      setPending(prompt);
+    } else {
+      setSeed((previous) => ({ text: prompt, nonce: (previous?.nonce ?? 0) + 1 }));
+    }
+    navigate({ to: ".", search: {}, replace: true });
+  }, [navigate, prompt, send]);
 
   useEffect(() => {
     let cancelled = false;
@@ -131,13 +149,15 @@ export function HomePageContent({ prompt }: HomeSearch) {
         const overseer = provisionalOverseerRef.current!.stub;
         // Pipeline both independent calls in one batch, but settle both before releasing the stub.
         const [chat, {id}] = await Promise.all([
-          overseer.newChat(message, modelId, options),
+          overseer.newChat(message, modelId, mode, options),
           overseer.getMetadata(),
         ]);
+        if (modeChoice !== null) storeChatMode(userId, modeChoice);
         provisionalOverseerRef.current?.stub[Symbol.dispose]();
         provisionalOverseerRef.current = null;
         // Open the conversation we just started.
         navigate({ to: "/workspace/$id", params: { id }, search: { chat } });
+        return chat;
       } catch (err) {
         const transient = logRpcFailure("Failed to create gadget:", err,
             { reportSite: "workspace.create" });
@@ -156,8 +176,38 @@ export function HomePageContent({ prompt }: HomeSearch) {
         throw err;
       }
     },
-    [ensureProvisionalGadget, navigate, toasts],
+    [ensureProvisionalGadget, navigate, toasts, mode, modeChoice, userId],
   );
+
+  // A `send` prompt (shell app `sendPrompt`) goes out as the first message once the models are
+  // known; the ref keeps StrictMode's double effect from sending it twice. A failed send lands in
+  // the composer, so the text is never lost.
+  useEffect(() => {
+    if (!pending || modelsLoading || sentRef.current === pending) return;
+    sentRef.current = pending;
+    setPending(null);
+    handleSend(pending, selectedModel, {}).catch(() =>
+      setSeed((previous) => ({ text: pending, nonce: (previous?.nonce ?? 0) + 1 })),
+    );
+  }, [pending, modelsLoading, selectedModel, handleSend]);
+
+  // The composer only waits for the send; the voice call below also needs the new chat's id.
+  const handleComposerSend = useCallback(
+    async (...args: Parameters<typeof handleSend>) => {
+      await handleSend(...args);
+    },
+    [handleSend],
+  );
+
+  // A voice-mode call started here creates the workspace with its first utterance and follows
+  // it into the new chat.
+  const voiceCall = useVoiceCall({
+    chatId: null,
+    isAgentActive: false,
+    hasQueuedSteers: false,
+    send: (text) => handleSend(text, selectedModel, { spoken: true })
+        .catch((err: unknown) => { throw new Error(rpcFailureDescription(err), { cause: err }); }),
+  });
 
   const getOverseer = useCallback((): RpcStub<Overseer> => {
     ensureProvisionalGadget();
@@ -167,7 +217,7 @@ export function HomePageContent({ prompt }: HomeSearch) {
   const createCapsuleGatekeeper = useCallback(
     (accountId: number, url: string) => {
       ensureProvisionalGadget();
-      return provisionalOverseerRef.current!.stub.newGatekeeper(accountId, url);
+      return newCapsuleGatekeeper(provisionalOverseerRef.current!.stub, accountId, url);
     },
     [ensureProvisionalGadget],
   );
@@ -206,12 +256,15 @@ export function HomePageContent({ prompt }: HomeSearch) {
         <ChatComposer
           createCapsuleGatekeeper={createCapsuleGatekeeper}
           getOverseer={getOverseer}
-          onSend={handleSend}
+          // The Home composer creates a workspace of the user's own.
+          ownsWorkspace
+          onSend={handleComposerSend}
           isAgentActive={false}
           models={models}
           selectedModel={selectedModel === null ? null : { id: selectedModel }}
           modelsLoading={modelsLoading}
           onModelChange={handleModelChange}
+          mode={{ mode, restricted: false, onModeChange: setModeChoice }}
           newChat
           offerFormats
           autoFocus
@@ -220,6 +273,9 @@ export function HomePageContent({ prompt }: HomeSearch) {
           seedNonce={seed?.nonce}
           draftStorageKey={currentUser
             ? composerDraftStorageKey(currentUser.id, "home")
+            : undefined}
+          voice={voiceCall.controller
+            ? { controller: voiceCall.controller, snapshot: voiceCall.snapshot, chatId: null }
             : undefined}
         />
 

@@ -2,33 +2,42 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefO
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { cn } from '@cloudflare/kumo/utils'
 import { getSnapshotSharingErrorCode, SNAPSHOT_SHARING_ERROR_CODES } from '@gadgets/workshop-shared/api'
-import { AlertCircleIcon, InboxIcon, NotepadTextDashedIcon, SquareLock01Icon } from '@/components/icons'
+import { AlertCircleIcon, GitMergeIcon, NotepadTextDashedIcon, SquareLock01Icon } from '@/components/icons'
 import { FileView } from '@/blocks/FileView'
 import { GadgetFrame } from '@/blocks/GadgetFrame'
 import { UiUnderway } from '@/blocks/UiUnderway'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { PaneStatus } from '@/blocks/PaneStatus'
 import { TemplateOffer } from '@/blocks/TemplateOffer'
+import { appPinSource } from '@/blocks/pinDrag'
 import { SidePane, type SidePaneItem } from '@/blocks/SidePane'
 import { WorktreeView } from '@/blocks/WorktreeView'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
+import { useEscapeBack } from '@/hooks/useEscapeBack'
 import { usePointerNearTop } from '@/hooks/usePointerNearTop'
 import { useAccessQuestion, useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import type { CodeLines } from '@/components/CodeEditor'
+import { useChatCode } from '@/chat/useChatSession'
+import { ONLY_IN_CHAT } from '@/gadgets/ChatGadgetCodeView'
+import { chatCodeCommits } from '@/gadgets/chatCodeFiles'
 import { historyEntry } from '@/gadgets/codeHistory'
 import { GadgetCodeView } from '@/gadgets/GadgetCodeView'
+import { useChatGadgetCode } from '@/gadgets/useChatGadgetCode'
+import { useCodeFile } from '@/gadgets/useCodeFile'
 import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
 import { useGadgetExports } from '@/gadgets/useGadgetExports'
 import { DEFAULT_GADGET_SETTINGS_TAB, type GadgetSettingsTab } from '@/gadgets/GadgetSettingsView'
-import { recordOpened } from '@/library/libraryRecent'
 import { CreateTemplate } from '@/library/CreateTemplate'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
+import type { GadgetLook, OutputRef } from '@/prefs/preferenceFields'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
-import { formatActivity } from '@gadgets/ui'
+import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
+import { formatActivity, webUrl } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceChats } from '@/workspaces/useWorkspaceChats'
-import { asideItemIcon } from './asideItemIcon'
+import { asideGadgetLook, asideItemIcon } from './asideItemIcon'
 import { formatAsideRef, isApp, type AsideFile, type AsideItem, type AsideOutput } from './asideItems'
 import type { GadgetUi } from './GadgetConnection'
 import { GadgetAskDock } from './GadgetAskDock'
@@ -36,7 +45,9 @@ import { itemChats } from './itemChats'
 import { lastShown } from './lastShown'
 import { useFilePreview, type FileState } from './useFilePreview'
 import { carryAside } from './useAsideNavigation'
+import { useConnectionPreview } from './useConnectionPreview'
 import { useGadgetConnection } from './useGadgetConnection'
+import { useGadgetFocus, type SpotAddress } from './useGadgetFocus'
 import { SINCE_MADE, useWorktree } from './useWorktree'
 
 export type AsidePaneProps = {
@@ -57,16 +68,28 @@ export type AsidePaneProps = {
   onUpdateProposed?: (output: AsideOutput, chatId: number) => void
   /** A gadget shown was deleted from its settings: go somewhere that still is. */
   onDeleted?: (output: AsideOutput) => void
+  /**
+   * The spot within a gadget shown that the address names, which its page is sent to and changes
+   * as the user moves about in it (`useGadgetFocus`). Left out, the spot is kept only while the
+   * pane is there.
+   */
+  spot?: SpotAddress
 } & (
   | {
       /** Beside the page: one of what can be shown beside the chat. */
       placement: 'beside'
       onHide: () => void
+      /** Everything the page has to show beside it, and showing another of them (see `SidePane`). */
+      choices?: { items: readonly AsideItem[]; onSelect: (key: string) => void }
       /** Goes to its own page, where it is as it is kept, without the changes of the chat beside it. */
       onOpenPage?: () => void
       /** It takes all of the page's room, and `onShrink` has it back beside the page (see `SidePane`). */
       expanded?: boolean
       onShrink?: () => void
+      /** Has it take all of the page's room, from its size menu (see `SidePane`). */
+      onExpand?: () => void
+      /** The page it is beside is a chat, or one about to be (see `SidePane`). */
+      besideChat?: boolean
     }
   | {
       /** The page itself. */
@@ -90,7 +113,16 @@ export type AsidePaneProps = {
     }
 )
 
-const paneItem = (item: AsideItem, title = item.title): SidePaneItem => ({ key: item.key, title, icon: asideItemIcon(item) })
+const paneItem = (item: AsideItem, lookOf: (gadget: OutputRef) => GadgetLook | undefined, title = item.title): SidePaneItem => ({
+  key: item.key,
+  title,
+  icon: asideItemIcon(item, lookOf),
+  // A gadget, which the library has, is pinned to the sidebar by its title; a worktree is not, nor
+  // one come to by its link alone, whose pin would open it in its workspace.
+  pin: item.kind === 'output' && item.output.type === 'gadget' && item.output.urlId === undefined
+    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon, look: lookOf(item.output) })
+    : undefined,
+})
 
 /**
  * A file or an output, as the card that shows it: beside the page, or as the page. A gadget runs
@@ -125,20 +157,36 @@ export const AsidePane = (props: AsidePaneProps) => {
     }),
   })
   useEffect(() => connection?.showIn(() => frame.current?.contentWindow), [connection])
+  // What a connection reaches, as its service's own code draws it, read-only, its waiting changes marked.
+  const { preview, ui: previewUi } = useConnectionPreview(item.kind === 'connection' ? item.connection : undefined, {
+    onEscape: () => onFullScreenChange(false),
+    onPointerAt: (y) => pointer.report((frame.current?.getBoundingClientRect().top ?? 0) + y),
+  })
+  useEffect(() => preview?.showIn(() => frame.current?.contentWindow), [preview])
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
-  // Opened, beside a chat or a workspace or on its own page, for the Library's Recent tab: here,
-  // as wherever it is opened from shows it here.
-  const openedIn = gadget?.workspaceId
-  const openedId = gadget?.workpieceId
-  useEffect(() => {
-    if (openedIn !== undefined && openedId !== undefined) recordOpened(preferenceStore, { workspaceId: openedIn, workpieceId: openedId })
-  }, [preferenceStore, openedIn, openedId])
+  const listedLook = useGadgetLooks()
+  // The gadget shown says its own look, which the library does not have of one still to be kept.
+  const shownLook = snapshot.look
+  const gadgetLook = (ref: OutputRef) =>
+    (shownLook && gadget && ref.workspaceId === gadget.workspaceId && ref.workpieceId === gadget.workpieceId ? shownLook : listedLook(ref))
+  // Where the user is in it, for the address and for the composer to offer a message. Titled only
+  // once its workspace has said it is one of its gadgets, which is when a message can name it.
+  useGadgetFocus({
+    connection,
+    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, look: asideGadgetLook(gadget, gadgetLook) },
+    spot: props.spot,
+    frame,
+    narrow: narrow === true,
+  })
   // A gadget's settings, connections and code are its workspace's, which whoever it was shared
-  // with to use does not build in, rename or delete there.
+  // with to use does not build in, rename or delete there. Come to by its link alone, it is used
+  // as an app that is all of its workspace the page opens, whatever else the viewer holds of it:
+  // nothing that would open the rest (its settings, code, asks, chats, sharing, templates) is here.
   const workspaces = useWorkspaces()
-  const listed = item.kind === 'output' && workspaces.status === 'ready'
+  const linked = item.kind === 'output' && item.output.urlId !== undefined
+  const listed = item.kind === 'output' && !linked && workspaces.status === 'ready'
     ? workspaces.workspaces.find(({ id }) => id === item.output.workspaceId)
     : undefined
   const readsCode = gadget !== undefined && listed !== undefined && listed.role !== 'use'
@@ -168,8 +216,8 @@ export const AsidePane = (props: AsidePaneProps) => {
   useDocumentTitle(props.placement === 'page' ? (viewingCode ? `Code · ${title}` : title) : undefined)
 
   // Whoever builds in its workspace can invite people to a gadget, or make a template from it.
-  // Its link is to its own page, without the chat it was shown from, whose changes are not for
-  // whoever it lets in.
+  // Its link is to the gadget alone (`sharedPage`), which the address it is given here only
+  // says where to find.
   const [inviting, setInviting] = useState(false)
   const [creating, setCreating] = useState<boolean>()
   // How copying the template's link last went, for a moment: the Share button says so.
@@ -181,8 +229,6 @@ export const AsidePane = (props: AsidePaneProps) => {
   }, [copy])
   // Refused without permission, and missing on a page not served securely.
   const copyLink = (href: string) => navigator.clipboard.writeText(new URL(href, window.location.href).href).then(() => setCopy('copied'), () => setCopy('failed'))
-  const page = link && new URL(link)
-  if (page) page.search = ''
   const builds = item.kind === 'output' && item.output.type !== 'worktree' && listed !== undefined && listed.role !== 'use' ? { output: item.output, workspace: listed } : undefined
   // Opening it asks the user to confirm their access, which is asked here, as the pane.
   const question = useAccessQuestion(gadget, title, snapshot.ui.status === 'loading')
@@ -191,19 +237,21 @@ export const AsidePane = (props: AsidePaneProps) => {
   // Where it stands as a template, which the Share menu's item says, and which is offered where it
   // can't be opened, where the workspace says. Read again once the dialog that changes it has closed.
   const made = useMadeTemplates(
-    builds?.output.workspaceId ?? (blocked ? gadget?.workspaceId : undefined),
-    builds?.output.workpieceId ?? (blocked ? gadget?.workpieceId : undefined),
+    builds?.output.workspaceId ?? (blocked && !linked ? gadget?.workspaceId : undefined),
+    builds?.output.workpieceId ?? (blocked && !linked ? gadget?.workpieceId : undefined),
     creating === true,
   )
   const stands: 'none' | 'changes' | 'current' = !made.templates || made.templates.length === 0 ? 'none' : made.templates.some(({ changes }) => changes) ? 'changes' : 'current'
   const templateId = made.templates?.[0]?.id
-  const share = builds && (
+  const shareDisabledReason = snapshot.pendingChatId !== undefined ? 'Keep this gadget in chat first' : undefined
+  const canShare = builds && snapshot.title !== undefined
+  const share = canShare && !shareDisabledReason && (
     <>
-      {page && (
+      {link && (
         <ShareWorkspaceDialog
           workspaceId={builds.output.workspaceId}
           title={builds.workspace.title || 'Workspace'}
-          page={page.href}
+          page={link}
           gadget={{ id: builds.output.workpieceId, title }}
           open={inviting}
           onOpenChange={setInviting}
@@ -215,6 +263,8 @@ export const AsidePane = (props: AsidePaneProps) => {
     </>
   )
 
+  // Its settings go back on Escape as on their Back button, as on their own page. Full screen takes it first.
+  useEscapeBack(viewingSettings && !fullScreen ? () => setSettings({ key: item.key, open: false, tab: settingsHere?.tab ?? DEFAULT_GADGET_SETTINGS_TAB }) : undefined)
   // Escape is for whatever has focus first, such as a menu that is open.
   useEffect(() => {
     if (!fullScreen) return
@@ -225,24 +275,49 @@ export const AsidePane = (props: AsidePaneProps) => {
     return () => window.removeEventListener('keydown', pressed)
   }, [fullScreen, onFullScreenChange])
 
+  const { pendingChatId } = snapshot
   const content = item.kind === 'file' ? (
     <FileContent key={item.key} file={item.file} state={fileState} />
+  ) : item.kind === 'connection' ? (
+    <GadgetView key={item.key} title={title} ui={previewUi} frame={frame} onReload={preview?.reload} />
   ) : item.output.type === 'worktree' ? (
     <WorktreeContent key={item.key} worktree={item.output} />
   ) : (
     <>
       {/* One or the other, never both: the gadget is hidden, not gone, while its code is shown, so it keeps running. */}
       <div className={cn('min-h-0 flex-1 flex-col', viewingCode ? 'hidden' : 'flex')}>
-        <GadgetView
-          key={item.key}
-          title={title}
-          ui={snapshot.ui}
-          frame={frame}
-          question={question}
-          offer={blocked && templateId ? () => void navigate({ to: '/library/templates/$templateId', params: { templateId } }) : undefined}
-          onReload={connection?.reload}
-          onAskAccess={connection && (() => { askAccessAgain(); connection.reconnect() })}
-        />
+        {/* On its own page there is no chat beside it to say how full its workspace is. */}
+        {props.placement === 'page' && listed?.storageBytes !== undefined && (
+          <div className="flex shrink-0 justify-center px-4 pt-4"><WorkspaceStorageNotice storageBytes={listed.storageBytes} className="max-w-full" /></div>
+        )}
+        {/* Made by a chat and not kept yet, it is that chat's alone: elsewhere, it says where it is. */}
+        {gadget && pendingChatId !== undefined && gadget.chatId !== pendingChatId ? (
+          <PaneNotice
+            onTint
+            icon={GitMergeIcon}
+            title={`${title} isn’t kept yet`}
+            description="It’s in the chat that made it, waiting for someone to keep it."
+            action={{
+              label: 'Open chat',
+              onClick: () => void navigate({
+                to: '/workspace/$workspaceId/chat/$chatId',
+                params: { workspaceId: gadget.workspaceId, chatId: pendingChatId },
+                search: { open: formatAsideRef({ kind: 'output', workpieceId: gadget.workpieceId }) },
+              }),
+            }}
+          />
+        ) : (
+          <GadgetView
+            key={item.key}
+            title={title}
+            ui={snapshot.ui}
+            frame={frame}
+            question={question}
+            offer={blocked && templateId ? () => void navigate({ to: '/library/templates/$templateId', params: { templateId } }) : undefined}
+            onReload={connection?.reload}
+            onAskAccess={connection && (() => { askAccessAgain(); connection.reconnect() })}
+          />
+        )}
       </div>
       {viewingCode && gadget && (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -303,10 +378,10 @@ export const AsidePane = (props: AsidePaneProps) => {
     ? (readsCode ? () => setSettings({ key: item.key, open: true, tab: settingsHere?.tab ?? DEFAULT_GADGET_SETTINGS_TAB }) : undefined)
     : onOpenSettingsPage && (() => onOpenSettingsPage(gadget, title)))
   const shared = {
-    active: paneItem(item, title),
+    active: paneItem(item, gadgetLook, title),
     people: snapshot.people,
     link,
-    onReload: connection?.reload,
+    onReload: connection?.reload ?? preview?.reload,
     snapshot: connection && snapshot.viewOnly && {
       takenAt: snapshot.viewOnly.refreshedAt && formatActivity(snapshot.viewOnly.refreshedAt),
       onRefresh: () => {
@@ -324,9 +399,10 @@ export const AsidePane = (props: AsidePaneProps) => {
     onOpenSettings: openSettings,
     onViewCode: readsCode ? () => setCode({ ...codeHere, key: item.key, open: !viewingCode }) : undefined,
     viewingCode,
-    onInvite: builds && page ? () => setInviting(true) : undefined,
+    onInvite: canShare && link ? () => setInviting(true) : undefined,
+    shareDisabledReason,
     // Up to date, there is nothing to release: what is left to do with it is send people its link.
-    template: builds ? { stands, copy, onOpen: stands === 'current' && templateId ? () => void copyLink(router.buildLocation({ to: '/library/templates/$templateId', params: { templateId } }).href) : () => setCreating(true) } : undefined,
+    template: canShare ? { stands, copy, onOpen: stands === 'current' && templateId ? () => void copyLink(router.buildLocation({ to: '/library/templates/$templateId', params: { templateId } }).href) : () => setCreating(true) } : undefined,
     narrow,
   }
 
@@ -344,10 +420,13 @@ export const AsidePane = (props: AsidePaneProps) => {
       {...shared}
       placement="beside"
       onHide={props.onHide}
+      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice, gadgetLook)), onSelect: props.choices.onSelect }}
       expanded={props.expanded}
       onShrink={props.onShrink}
+      onExpand={props.onExpand}
+      besideChat={props.besideChat}
       // An app has a page of its own, and what else was made is the library's.
-      openPage={props.onOpenPage && { label: item.kind === 'file' ? 'Open on its own' : isApp(item.output) ? 'Open app' : 'Open in Library', onOpen: props.onOpenPage }}
+      openPage={openPage(item, props.onOpenPage)}
     >
       {content}
       {exported}
@@ -383,39 +462,17 @@ export const AsidePane = (props: AsidePaneProps) => {
   )
 }
 
-export type EmptyAsidePaneProps = {
-  /** The library is being read for what the workspace has made. */
-  reading: boolean
-  /** Why the library could not be read. */
-  problem?: string
-  /** Reads on after a problem. */
-  onRetry?: () => void
-  onHide: () => void
-  /** Filling a narrow screen (see `SidePane`). */
-  narrow?: boolean
-}
-
 /**
- * The pane beside a chat with nothing in it yet: opened before what its workspace has made was
- * known, while the library is read for it, and then if it has made nothing.
+ * Where the item is on its own, as the pane's menu offers it: an app's page, the library, the file
+ * alone, or a connection's resource at its service, which is where it is edited.
  */
-export const EmptyAsidePane = ({ reading, problem, onRetry, onHide, narrow }: EmptyAsidePaneProps) => (
-  <SidePane placement="beside" onHide={onHide} narrow={narrow}>
-    {problem ? (
-      <PaneNotice
-        onTint
-        icon={AlertCircleIcon}
-        title="Couldn’t load the library"
-        description={problem}
-        action={onRetry && { label: 'Try again', onClick: onRetry }}
-      />
-    ) : reading ? (
-      <PaneNotice title="Loading…" />
-    ) : (
-      <PaneNotice onTint icon={InboxIcon} title="Nothing made here yet" description="The apps, documents and files this workspace’s chats make open here, beside the page." />
-    )}
-  </SidePane>
-)
+const openPage = (item: AsideItem, onOpenPage: (() => void) | undefined) => {
+  if (item.kind === 'connection') {
+    const href = webUrl(item.connection.url)
+    return href ? { label: item.connection.service ? `Open in ${item.connection.service.name}` : 'Open in a new tab', onOpen: () => window.open(href, '_blank', 'noopener,noreferrer') } : undefined
+  }
+  return onOpenPage && { label: item.kind === 'file' ? 'Open on its own' : isApp(item.output) ? 'Open gadget' : 'Open in Library', onOpen: onOpenPage }
+}
 
 // How long the Share button shows how copying the template's link went.
 const COPY_SHOWN_FOR = 1500
@@ -481,9 +538,26 @@ const gadgetBody = ({ title, ui, frame, question, onReload, onAskAccess }: Omit<
 
 const SIZE = new Intl.NumberFormat('en', { notation: 'compact', style: 'unit', unit: 'byte', unitDisplay: 'narrow' })
 
-// A worktree's code, and what its agent did to it.
+// A worktree's code, and what its agent did to it: as its chat has it where that has changes to it
+// not kept yet, as a gadget's code is shown beside its chat, else as kept.
 const WorktreeContent = ({ worktree }: { worktree: AsideOutput }) => {
-  const { changes, code, show, comparing, compare } = useWorktree(worktree)
+  const { workspaceId, workpieceId, chatId } = worktree
+  const { code: chatCode } = useChatCode(chatId === undefined ? undefined : { workspaceId, chatId })
+  const own = chatCode.status === 'ready' ? chatCode.gadgets.get(workpieceId) : undefined
+  const { pinBase, asked, changes, code, show, comparing, compare } = useWorktree(worktree)
+  const commits = chatCodeCommits(own, pinBase)
+  // Its files changed, or its commit moved, as a command run in it that committed moves it.
+  const pending = own !== undefined && (own.files.size > 0 || commits.base !== commits.review)
+  const inChat = useChatGadgetCode({
+    workspaceId,
+    code: own,
+    commits,
+    known: pinBase !== undefined,
+    asked,
+    active: pending && comparing === undefined,
+  })
+  const shown = pending && comparing === undefined ? inChat : code
+  const viewed = useCodeFile(workspaceId, shown.shown, shown.file)
   return (
     <WorktreeView
       changes={changes.status === 'ready'
@@ -492,12 +566,16 @@ const WorktreeContent = ({ worktree }: { worktree: AsideOutput }) => {
       comparing={comparing}
       onCompare={compare}
       since={SINCE_MADE}
-      files={code.files}
-      shown={code.shown}
+      files={shown.files}
+      shown={shown.shown}
       onShow={show}
-      file={code.file}
-      before={code.before}
-      onRetry={code.retry}
+      file={viewed.file}
+      before={shown.before}
+      onRetry={() => {
+        shown.retry()
+        viewed.retry()
+      }}
+      note={pending ? ONLY_IN_CHAT : undefined}
     />
   )
 }

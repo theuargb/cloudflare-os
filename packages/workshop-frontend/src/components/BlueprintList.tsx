@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'reac
 import { DropdownMenu, useKumoToastManager } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from '../AuthContext'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER } from './menuStyles'
+import { serverText } from '../serverText'
 
 // A unified row item, merged from the user's published blueprints (`listOwnBlueprints`) and their
 // library (`listLibraryBlueprints`). Mirrors the sidebar's SidebarBlueprintItem but adds the bits
@@ -153,8 +154,8 @@ export default function BlueprintList() {
         }
         for (const b of library) {
           const it = ensure(b.id)
-          it.title = b.metadata.title || it.title
-          it.description = b.metadata.description || it.description
+          it.title = serverText(b.metadata.title) || it.title
+          it.description = serverText(b.metadata.description || '') || it.description
           it.pinned ||= b.pinned === true
           it.recency = Math.max(it.recency, b.addedAt.getTime())
           it.inLibrary = true

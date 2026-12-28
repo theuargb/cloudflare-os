@@ -1,9 +1,14 @@
 import { RpcStub } from "capnweb";
-import type { BoundHookInfo, ChatReadState, ChatTimelineHead, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UnreadStateSubscriber, UserPreferences, UserPreferencesSubscriber, UserPreferencesUpdate, UserUnreadState, UnreadThread, UserUnreadSummary, WorkpieceId, WorkspaceHooks, WorkspaceHooksSubscriber, WorkspaceSummary, WorkspaceSummarySubscriber, WorkspaceUnreadSummary, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
+import type { BoundHookInfo, ChatReadState, ChatTimelineHead, FrequentVisit, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UnreadStateSubscriber, UserPreferences, UserPreferencesSubscriber, UserPreferencesUpdate, UserUnreadState, UnreadThread, UserUnreadSummary, VisitTarget, WorkpieceId, WorkspaceHooks, WorkspaceHooksSubscriber, WorkspaceSummary, WorkspaceSummarySubscriber, WorkspaceUnreadSummary, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import type { WorkspaceListing } from "./workspace-listing.js";
-import { ADMIN_ACCESS_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, type AdminUserView } from "@gadgets/workshop-shared/api";
+import { ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES, MAX_PREFERENCES_SIZE, RECENT_THREADS_LIMIT, blueprintScreenshotUrl, createAdminAccessError, createFeedbackReportError, type AdminAccessGrant, type AdminUserView } from "@gadgets/workshop-shared/api";
+import { createSignInError, SIGN_IN_ERROR_CODES, type AccountSignIns } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
-import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType } from "@gadgets/workshop-shared/gatekeeper";
+import { AccessDescription, ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, ActorContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, getResourceTypeId, findResourceType, resolveRequestedResource } from "@gadgets/workshop-shared/gatekeeper";
+import { isMissingMethod } from "./share-preflight.js";
+import type { GatekeeperAppInfo } from '@gadgets/workshop-shared/api';
+import * as appHost from "./app-host-fanout.js";
+import { compareGatekeeperOrder } from "@gadgets/workshop-shared/gatekeeper";
 import { shouldAutoProvisionAccount, ambientGatekeeperMode } from "./provisioning-policy.js";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
@@ -22,9 +27,13 @@ import { getGatewayModels, type GatewayModels } from "./ai-gateway.js";
 import { utcDayKey, nextUtcMidnightIso, DailyQuotaResult } from "./ai-gateway-billing/limits/config.js";
 import { isCloudflareLimitsEnabled } from "./ai-gateway-billing/config.js";
 import type { AdminSettings } from "./admin-settings.js";
+import type { FeedbackReportsDurableObject } from "./feedback-reports.js";
 import { deleteBlueprintContent } from "./blueprint-archive.js";
 import { isReservedBlueprintKey, readBlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
 import { filterEnabledResources, isResourceDisabled, readAdminConfig } from "./admin-config.js";
+import { adminAccessPolicy, feedbackReportsEnabled, namedUser } from "./admin-access.js";
+import { isAdminGrantLive, isAdminGrantPrunable, newAdminGrant } from "./admin-grants.js";
+import type { AdminConfig } from "./storage-schema/admin-settings-storage.js";
 import { buildGatekeeperVendorMap } from "./auth/auth-vendors.js";
 import { CONNECT_FLOW_LIFETIME_MS, handoffTargetOrigin, hashPresentedSecret, hashSecret, newSecretToken, PENDING_HANDOFF_LIFETIME_MS } from "./connect-handoff.js";
 import {
@@ -35,9 +44,12 @@ import {
   type DeviceSessionCredential, type DeviceSessionHandoff,
 } from "./auth/device-session-handoff.js";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryActivity } from "./user-directory.js";
+import { rankVisitScores, recordVisitScore } from "./frecency.js";
 import type { AdminViewTerms } from "./admin-access.js";
 import { openAdminUserView } from "./admin-user-view.js";
 import { UserSubscriptions } from "./user-subscriptions.js";
+import { withUiPreference } from "./ui-preferences.js";
+import * as signInLinks from "./auth/sign-in-links.js";
 
 const logger = createWorkshopLogger("workshop.user");
 
@@ -184,6 +196,10 @@ export type ChatAdmissionBaseline = {
  */
 export const GATEKEEPER_USER_SELECTION_LIFETIME_MS = 30 * 60 * 1000;
 
+// How long a cached vendor describe() result stays fresh. Descriptions only change on redeploy, but
+// the TTL bounds how long a stale Worker binding's description lingers after a rolling deploy.
+const DESCRIBE_TTL_MS = 5 * 60_000;
+
 /**
  * Metadata about an auto-provisioned account that provides an agent singleton and/or a management UI.
  * Returned to the overseer (ambient capsules / catalog) and the management-UI listing.
@@ -317,6 +333,10 @@ async function checkGatekeeperVendorFilter(
     vendorId: string,
     filter: GatekeeperVendorFilter): Promise<boolean> {
   try {
+    if (filter.vendorIds !== undefined && !filter.vendorIds.includes(vendorId)) {
+      return false;
+    }
+
     if (filter.resourceUrl) {
       let resources = await vendor.getSupportedResources();
       let matched = false;
@@ -354,6 +374,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   private storage: UserStorage;
   private vendors: Map<string, Service<GatekeeperVendor>>;
   private adminSettings: DurableObjectNamespace<AdminSettings>;
+  // The deployment's feedback reports, which show the grant their reporter gives with one.
+  private feedbackReports: DurableObjectNamespace<FeedbackReportsDurableObject>;
   #notificationSubscribers = new UserSubscriptions<NotificationSubscriber>(this.ctx);
   // The current minute of notification-service calls: when it began, and the calls made in it.
   #notificationCallWindowStart = -Infinity;
@@ -374,6 +396,21 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #preferenceSubscribers = new UserSubscriptions<UserPreferencesSubscriber>(this.ctx);
   #workspacesSubscribers = new UserSubscriptions<WorkspacesSubscriber>(this.ctx);
   #appDiscovery = new Map<number, Promise<void>>();
+  // Cached describe() promises. Every app list/provision fans out describe() to each bound vendor,
+  // but a vendor's description only changes on redeploy, so a short in-process TTL suffices. Failed
+  // describes are never cached: the rejection handler drops the entry so the next caller retries.
+  #descriptions = new Map<string, {at: number, description: Promise<VendorDescription>}>();
+
+  #describe(vendorId: string, vendor: Service<GatekeeperVendor>): Promise<VendorDescription> {
+    let cached = this.#descriptions.get(vendorId);
+    if (cached && Date.now() - cached.at < DESCRIBE_TTL_MS) return cached.description;
+    let entry = {at: Date.now(), description: vendor.describe()};
+    this.#descriptions.set(vendorId, entry);
+    entry.description.catch(() => {
+      if (this.#descriptions.get(vendorId) === entry) this.#descriptions.delete(vendorId);
+    });
+    return entry.description;
+  }
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
@@ -437,6 +474,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     });
     this.#initializeBlueprintTracking();
     this.adminSettings = this.ctx.exports.AdminSettings;
+    this.feedbackReports = this.ctx.exports.FeedbackReportsDurableObject;
 
     this.vendors = buildGatekeeperVendorMap(env);
     if (this.#notificationChats.size) {
@@ -519,6 +557,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * existing users can still sign in.
    */
   async authenticateFromCfAccess(email: string, allowCreate: boolean): Promise<boolean> {
+    // A linked email signs in to its account; reaching its own object means a link raced in.
+    if (this.storage.linkedTo.get() !== null) throw createSignInError(SIGN_IN_ERROR_CODES.identityTaken);
     const isNew = !this.storage.created.get();
     if (isNew) {
       if (!allowCreate) {
@@ -644,24 +684,15 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return pending.handoff;
   }
 
-  async login(passwordHash: Uint8Array): Promise<string | null> {
-    let passwordHashHash = new Uint8Array(await crypto.subtle.digest('SHA-256', passwordHash));
-
-    let actualHashHash = this.storage.passwordHashHash.get();
-    if (!actualHashHash) {
-      return null;
-    }
-
-    if (!bytesEqual(passwordHashHash, actualHashHash)) {
-      return null;
-    }
-
+  /** A session token when `passwordHash` is this account's password salted with `username`. */
+  async login(username: string, passwordHash: Uint8Array): Promise<string | null> {
+    if (!await signInLinks.passwordMatches(this.storage, username, passwordHash)) return null;
     return this.#newSessionToken();
   }
 
   async createAccount(username: string, displayName: string, passwordHash: Uint8Array)
       : Promise<string | null> {
-    if (this.storage.created.get()) {
+    if (this.storage.created.get() || this.storage.linkedTo.get() !== null) {
       return null;
     }
 
@@ -694,6 +725,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * returns null instead of creating one — existing users can still sign in.
    */
   async loginOrCreateViaGatekeeper(email: string, allowCreate: boolean): Promise<string | null> {
+    if (this.storage.linkedTo.get() !== null) throw createSignInError(SIGN_IN_ERROR_CODES.identityTaken);
     if (!this.storage.created.get()) {
       if (!allowCreate) return null;
       this.storage.created.put(true);
@@ -720,6 +752,55 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /** Whether this account has a password set (false for gatekeeper sign-in accounts). */
   async hasPasswordLogin(): Promise<boolean> {
     return this.storage.passwordHashHash.get() !== null;
+  }
+
+  // --- Sign-in links (auth/sign-in-links.ts) ---
+
+  /** The account this object's name signs in to (see auth/sign-in-links.ts signInTarget()). */
+  async signInTarget(): Promise<string | null> {
+    return signInLinks.targetOf(this.storage);
+  }
+
+  async linkSignIn(accountId: string, replace: boolean): Promise<string | null> {
+    return signInLinks.linkTo(this.storage, accountId, replace);
+  }
+
+  async unlinkSignIn(): Promise<void> {
+    signInLinks.unlink(this.storage);
+  }
+
+  async addLinkedSignIn(identity: string, merged: boolean): Promise<void> {
+    signInLinks.addLinked(this.storage, identity, merged);
+  }
+
+  async removeLinkedSignIn(identity: string): Promise<void> {
+    signInLinks.removeLinked(this.storage, identity);
+  }
+
+  async verifyPassword(username: string, passwordHash: Uint8Array): Promise<boolean> {
+    return signInLinks.passwordMatches(this.storage, username, passwordHash);
+  }
+
+  async setPasswordSignIn(username: string, passwordHash: Uint8Array,
+                          options: { temporary: boolean; replace: boolean }): Promise<string | null> {
+    return signInLinks.setPassword(this.storage, username, passwordHash, options);
+  }
+
+  async getSignIns(): Promise<AccountSignIns> {
+    return signInLinks.signInsOf(this.storage);
+  }
+
+  async mergedAccountIds(): Promise<string[]> {
+    return this.storage.mergedAccounts.get();
+  }
+
+  async retireInto(primaryId: string): Promise<signInLinks.RetiredAccount> {
+    return signInLinks.retire(this.storage, primaryId);
+  }
+
+  async absorbMergedAccount(duplicateId: string, password: signInLinks.StoredPassword | null)
+      : Promise<void> {
+    signInLinks.absorb(this.storage, duplicateId, password);
   }
 
   /** Vouch for this authenticated user using the installation's registered signing identity. */
@@ -1369,6 +1450,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     let newHashHash = new Uint8Array(await crypto.subtle.digest('SHA-256', newHash));
     this.storage.passwordHashHash.put(newHashHash);
+    this.storage.passwordTemporary.put(false);
   }
 
   async whoami(): Promise<AiChatAuthorInfo> {
@@ -1561,6 +1643,144 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     this.storage.profile.put(profile);
   }
 
+  // --- The account-wide admin access grant ---
+  //
+  // One record, in this account alone, that lets deployment admins read the content of every
+  // workspace the user owns. It is the user's own record: none of these methods writes to the
+  // admin audit log, and nothing bounds how often the grant is given or renewed.
+  //
+  // A grant given with a feedback report is shown by that report, from a copy the feedback report
+  // store keeps: the account tells the store of the grant once it is stored, and of each change
+  // to it afterwards. The account's record is the authority; the copy is a display.
+
+  /** The account-wide grant while isAdminGrantLive(), else null: what a workspace asks when an
+   * admin's call needs content and its own storage holds no live grant. It reads one stored
+   * value and writes nothing. */
+  async liveAccountAdminGrant(): Promise<AdminAccessGrant | null> {
+    let grant = this.storage.accountAdminGrant.get();
+    return grant && isAdminGrantLive(grant) ? grant : null;
+  }
+
+  /** AuthenticatedApi.getAccountAdminGrant(). An ended grant kept for as long as the admin audit
+   * log keeps its records is deleted here. */
+  async getAccountAdminGrant(): Promise<AdminAccessGrant | null> {
+    let policy = adminAccessPolicy(await readAdminConfig(this.env), this.env);
+    let grant = this.storage.accountAdminGrant.get();
+    if (!grant || !isAdminGrantPrunable(grant, policy.retentionDays)) return grant;
+    this.storage.accountAdminGrant.put(null);
+    return null;
+  }
+
+  // What the feedback report store is told of `grant` (FeedbackReportsDurableObject.noteGrant()):
+  // with `reportId`, to link that report to it; without, to update the copy reports already show.
+  async #noteReportGrant(grant: AdminAccessGrant, reportId?: string): Promise<void> {
+    let { id, scope, expiresAt, revokedAt: endedAt } = grant;
+    await this.feedbackReports.getByName("").noteGrant(
+        this.storage.profile.get().id, { id, scope, expiresAt, endedAt }, reportId);
+  }
+
+  // Tells the reports `grant` was given with, if any, what the grant says now. The change is
+  // already stored, so a failure is logged and never thrown: the reports' copy stays behind
+  // until revokeAccountAdminAccess() is called again, or the ended grant is replaced. It tells
+  // them while feedback reports are off too, which the store takes, so that a report shows the
+  // grant's true end once they are back on.
+  async #syncReportGrant(grant: AdminAccessGrant): Promise<void> {
+    if (grant.reportId === undefined) return;
+    try {
+      await this.#noteReportGrant(grant);
+    } catch (error) {
+      logger.warn("failed to update a feedback report's copy of its grant", {
+        event: "feedback.report.grant.sync.failed", error,
+      });
+    }
+  }
+
+  /**
+   * AuthenticatedApi.grantAccountAdminAccess(). A live grant is renewed under its id; an ended
+   * one is replaced by a fresh grant, and tells the reports it was given with of its end once
+   * more first, since the account keeps one record and nothing could send that end afterwards.
+   *
+   * `reportId` links a feedback report of the user's to the grant, which keeps the last report it
+   * was given with. The store is asked before anything is stored, so a report that could not
+   * show the grant refuses the call (`notFound`: one that names a workspace its reporter does
+   * not own among them, which the grant would not cover), and the link is made only once the
+   * grant is stored. If the link then fails, a grant this call gave is ended and the error is
+   * thrown; one it renewed stays renewed, since ending it would take away access given before,
+   * and goes back to the report it named before. A renewed grant that named none keeps this
+   * call's report: the store can have made the link and lost its answer, and only a grant that
+   * names a report tells the store of its changes. The reports that show the grant take its end
+   * or its later end: a call made meanwhile can have linked one to a grant this call gave.
+   */
+  async grantAccountAdminAccess(reportId?: string): Promise<AdminAccessGrant> {
+    if (reportId !== undefined && !feedbackReportsEnabled(this.env)) {
+      throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    }
+    let policy = adminAccessPolicy(await readAdminConfig(this.env), this.env);
+    if (policy.access !== "content") {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
+    }
+    // Only the stored grant can tell its reports of its end, and an ended one is about to be
+    // replaced: a report whose copy missed the end is told here, and can then take the fresh one.
+    let last = this.storage.accountAdminGrant.get();
+    if (last && !isAdminGrantLive(last)) await this.#syncReportGrant(last);
+    let profile = this.storage.profile.get();
+    if (reportId !== undefined) {
+      let live = await this.liveAccountAdminGrant();
+      await this.feedbackReports.getByName("").checkGrantLink(
+          profile.id, reportId, { scope: "account", grantId: live?.id });
+    }
+    // Nothing is awaited from here until the grant is put.
+    let stored = this.storage.accountAdminGrant.get();
+    // The live grant with its later end, still naming the report it named before.
+    let renewed = stored && isAdminGrantLive(stored)
+        ? {...stored, expiresAt: new Date(Date.now() + ADMIN_GRANT_LIFETIME_SECONDS * 1000)}
+        : undefined;
+    let grant = renewed ?? newAdminGrant({source: "owner", scope: "account", grantedBy: profile});
+    if (reportId !== undefined) grant = {...grant, reportId};
+    this.storage.accountAdminGrant.put(grant);
+    if (reportId === undefined) {
+      await this.#syncReportGrant(grant);
+      return grant;
+    }
+    try {
+      await this.#noteReportGrant(grant, reportId);
+    } catch (error) {
+      // The link failed, or was made and its answer lost. A grant this call gave is ended, so
+      // that the caller is never told the call failed while a grant it gave stays live. One it
+      // renewed stays renewed: it names the report it named before again, unless a later call
+      // linked another. One that named no report keeps this call's, so that a link the store
+      // did make still takes the grant's later changes; where it made none, those are updates
+      // of no row. Either way the reports that show the grant are told what it says: a later
+      // call can have linked one to a grant this call gave.
+      let kept = this.storage.accountAdminGrant.get();
+      if (kept?.id === grant.id && isAdminGrantLive(kept)) {
+        if (!renewed) {
+          kept = {...kept, revokedAt: new Date(), revokedBy: namedUser(profile)};
+        } else if (kept.reportId === reportId && renewed.reportId !== undefined) {
+          kept = {...renewed, expiresAt: kept.expiresAt};
+        }
+        this.storage.accountAdminGrant.put(kept);
+        await this.#syncReportGrant(kept);
+      }
+      throw error;
+    }
+    return grant;
+  }
+
+  /** AuthenticatedApi.revokeAccountAdminAccess(). It reads no admin configuration, so a grant
+   * can be ended whatever the deployment's level. With no live grant it stores nothing, and
+   * sends the end of the last one to the reports it was given with again: a report whose copy
+   * missed the end is put right by ending the grant again. */
+  async revokeAccountAdminAccess(): Promise<void> {
+    let grant = this.storage.accountAdminGrant.get();
+    if (!grant) return;
+    if (isAdminGrantLive(grant)) {
+      grant = {...grant, revokedAt: new Date(), revokedBy: namedUser(this.storage.profile.get())};
+      this.storage.accountAdminGrant.put(grant);
+    }
+    await this.#syncReportGrant(grant);
+  }
+
   async listModels(kind: ModelKind = "language"): Promise<AiChatAuthorInfo[]> {
     let models = await getGatewayModels(this.env);
     let result: AiChatAuthorInfo[] = [];
@@ -1695,6 +1915,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     this.storage.onboardingCompleted.put(true);
   }
 
+  async getUiPreferences(): Promise<Record<string, string>> {
+    return this.storage.uiPreferences.get();
+  }
+
+  async setUiPreference(key: string, value: string | null): Promise<void> {
+    this.storage.uiPreferences.put(withUiPreference(this.storage.uiPreferences.get(), key, value));
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Cloudflare account connection (optional top-up flow).
   // ---------------------------------------------------------------------------------------------
@@ -1800,8 +2028,11 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // Resolve the quick model (used for lightweight tasks like title generation): the user's
     // choice where it may be used (see #chosenQuickModel), else in AI Gateway mode the
     // deployment's own.
-    result.quickModel = this.#chosenQuickModel(models)?.config ??
-        models?.gateway.getQuickModelConfig();
+    let fallbackQuick = models?.gateway.getQuickModelConfig();
+    if (fallbackQuick && models?.isDisabled(fallbackQuick.model)) {
+      fallbackQuick = undefined;
+    }
+    result.quickModel = this.#chosenQuickModel(models)?.config ?? fallbackQuick;
     return result;
   }
 
@@ -1953,6 +2184,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let updated = record;
     if (listing.title !== undefined && newer && record.title !== listing.title) {
       updated = {...updated, title: listing.title};
+    }
+    if (listing.look && newer &&
+        (record.look?.shape !== listing.look.shape || record.look?.color !== listing.look.color)) {
+      updated = {...updated, look: listing.look};
     }
     if (listing.activity && newer && !record.owner) {
       let {lastActive, totalCost} = listing.activity;
@@ -2138,6 +2373,29 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return this.#preferenceSubscribers.add(subscriber, listener => listener.updated(this.storage.preferences.get()));
   }
 
+  #isVisitTargetAlive(target: VisitTarget): boolean {
+    const workspace = this.storage.gadgets.get(target.workspaceId);
+    if (!workspace || !isFullyCreated(workspace)) return false;
+    if (target.kind === "workspace") return workspace.role !== "use";
+    return this.storage.outputs.get(`${target.workspaceId}:${target.workpieceId}`) !== undefined;
+  }
+
+  recordVisit(target: VisitTarget): void {
+    if (!this.#isVisitTargetAlive(target)) return;
+    const updated = recordVisitScore(
+      this.storage.visitScores.get(),
+      target,
+      Date.now(),
+      undefined,
+      candidate => this.#isVisitTargetAlive(candidate),
+    );
+    if (updated) this.storage.visitScores.put(updated);
+  }
+
+  listFrequentVisits(limit?: number): FrequentVisit[] {
+    return rankVisitScores(this.storage.visitScores.get(), Date.now(), target => this.#isVisitTargetAlive(target), limit);
+  }
+
   #readOutputs(records: Iterable<WorkspaceOutputEntry & {workspaceId: string}> = this.storage.outputs.list()): OutputSummary[] {
     let result: OutputSummary[] = [];
     for (let output of records) {
@@ -2147,6 +2405,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         workspaceId: output.workspaceId,
         workpieceId: output.workpieceId,
         ...(output.output ? {output: output.output} : {}),
+        ...(output.look ? {look: output.look} : {}),
         title: output.title,
         workspaceTitle: workspace.title,
         created: output.created,
@@ -2428,10 +2687,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     let promises: Promise<GatekeeperVendorInfo | null>[] = [];
 
-    for (let [id, vendor] of this.vendors) {
-      if (disabledGatekeeperSet.has(id)) {
-        continue;  // Whole gatekeeper disabled by admin.
-      }
+    let ids = filter.vendorIds !== undefined
+        ? new Set(filter.vendorIds)
+        : this.vendors.keys();
+    for (let id of ids) {
+      let vendor = this.vendors.get(id);
+      if (!vendor || disabledGatekeeperSet.has(id)) continue;
       promises.push((async () => {
         if (filter && !(await checkGatekeeperVendorFilter(vendor, id, filter))) {
           return null;
@@ -2531,7 +2792,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       Promise<Array<{vendorId: string, vendor: Service<GatekeeperVendor>, description: VendorDescription}>> {
     let described = await Promise.all([...this.vendors].map(async ([vendorId, vendor]) => {
       try {
-        let description = await vendor.describe();
+        let description = await this.#describe(vendorId, vendor);
         return description.autoProvisionsAccount ? {vendorId, vendor, description} : null;
       } catch (err) {
         logger.warn("failed to describe vendor", {
@@ -2583,7 +2844,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       throw new Error(`The "${vendorId}" gatekeeper is disabled on this deployment.`);
     }
 
-    let description = await vendor.describe();
+    let description = await this.#describe(vendorId, vendor);
     if (!description.autoProvisionsAccount) {
       throw new Error(`The "${vendorId}" gatekeeper can't be added this way.`);
     }
@@ -2616,18 +2877,19 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   // calls (e.g. the nav listing apps while a gadget opens) could both see "not provisioned" and
   // create duplicate accounts. Cleared on completion so a later call re-checks (e.g. for a gatekeeper
   // bound after this DO started).
-  #ensureAccountsPromise?: Promise<void>;
+  #ensureAccountsPromise?: Promise<Map<string, VendorDescription>>;
 
   // Ensure an auto-provisioned connected account exists for every bound vendor that requests it
   // (VendorDescription.autoProvisionsAccount) and is permitted by the provisioning policy. Idempotent
   // and best-effort: a single failing vendor never blocks the others. Creates at most one account per
   // vendor. Deduped via #ensureAccountsPromise (above); callers reach it through listProvidedAccounts.
-  #ensureAutoProvisionedAccounts(): Promise<void> {
+  #ensureAutoProvisionedAccounts(): Promise<Map<string, VendorDescription>> {
     return (this.#ensureAccountsPromise ??=
       this.#provisionMissingAccounts().finally(() => { this.#ensureAccountsPromise = undefined; }));
   }
 
-  async #provisionMissingAccounts(): Promise<void> {
+  // Resolves to the fresh description of every ambient vendor (the app nav sorts by its group/order).
+  async #provisionMissingAccounts(): Promise<Map<string, VendorDescription>> {
     // Which vendors already have an auto-provisioned account?
     let provisioned = new Set<string>();
     for (let rec of this.#connectedAccountRecords()) {
@@ -2635,7 +2897,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     }
 
     let config = await readAdminConfig(this.env);
-    for (let {vendorId, vendor} of await this.#ambientVendors()) {
+    let ambientVendors = await this.#ambientVendors();
+    for (let {vendorId, vendor} of ambientVendors) {
       if (provisioned.has(vendorId)) continue;
       // Only "enabled" (forced) vendors are auto-provisioned for everyone. "optional" vendors are
       // added on demand by the user (provisionAmbientAccount); "disabled" ones never.
@@ -2649,6 +2912,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
       }
     }
+    return new Map(ambientVendors.map(({vendorId, description}) => [vendorId, description]));
   }
 
   /**
@@ -2663,49 +2927,86 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async listProvidedAccounts(refreshApps = false, vendorId?: string): Promise<ProvidedAccountInfo[]> {
     await this.#ensureAutoProvisionedAccounts();
+    let config = refreshApps
+        ? await this.#refreshAppDescriptions(vendorId)
+        : await readAdminConfig(this.env);
+    return this.#providedAccounts(config, refreshApps);
+  }
+
+  // Refreshes management-app metadata of the auto-provisioned accounts (all, or `vendorId`'s) and
+  // returns the admin config current after it: discovery yields to admin changes.
+  async #refreshAppDescriptions(vendorId?: string): Promise<AdminConfig> {
     let config = await readAdminConfig(this.env);
-    if (refreshApps) {
-      await Promise.all(Array.from(this.#connectedAccountRecords(), async rec => {
-        if (!rec.autoProvisioned || (vendorId !== undefined && rec.vendorId !== vendorId) ||
-            config.disabledGatekeepers.includes(rec.vendorId) ||
-            ambientGatekeeperMode(config, rec.vendorId) === "disabled") return;
-        let refresh = this.#appDiscovery.get(rec.id);
-        if (!refresh) {
-          refresh = (async () => {
-            try {
-              let description = await rec.account.describe();
-              if (JSON.stringify(description.providesUi) === JSON.stringify(rec.description.providesUi)) return;
-              let current = this.storage.connectedAccounts.get(rec.id);
-              // A disconnect may run while describe yields. Preserve other current metadata.
-              if (current) {
-                this.storage.connectedAccounts.put({ ...current,
-                  description: { ...current.description, providesUi: description.providesUi } });
-              }
-            } catch {
-              // Provider error messages may contain response bodies or credentials.
-              logger.warn("failed to refresh an account description for app discovery", {
-                event: "account.describe.refresh.failed", vendorId: rec.vendorId, accountId: rec.id,
-              });
+    await Promise.all(Array.from(this.#connectedAccountRecords(), async rec => {
+      if (!rec.autoProvisioned || (vendorId !== undefined && rec.vendorId !== vendorId) ||
+          config.disabledGatekeepers.includes(rec.vendorId) ||
+          ambientGatekeeperMode(config, rec.vendorId) === "disabled") return;
+      let refresh = this.#appDiscovery.get(rec.id);
+      if (!refresh) {
+        refresh = (async () => {
+          try {
+            let description = await rec.account.describe();
+            if (JSON.stringify(description.providesUi) === JSON.stringify(rec.description.providesUi)) return;
+            let current = this.storage.connectedAccounts.get(rec.id);
+            // A disconnect may run while describe yields. Preserve other current metadata.
+            if (current) {
+              this.storage.connectedAccounts.put({ ...current,
+                description: { ...current.description, providesUi: description.providesUi } });
             }
-          })().finally(() => { this.#appDiscovery.delete(rec.id); });
-          this.#appDiscovery.set(rec.id, refresh);
-        }
-        await refresh;
-      }));
-      // Discovery yields to admin changes; use current availability for the returned list.
-      config = await readAdminConfig(this.env);
-    }
+          } catch {
+            // Provider error messages may contain response bodies or credentials.
+            logger.warn("failed to refresh an account description for app discovery", {
+              event: "account.describe.refresh.failed", vendorId: rec.vendorId, accountId: rec.id,
+            });
+          }
+        })().finally(() => { this.#appDiscovery.delete(rec.id); });
+        this.#appDiscovery.set(rec.id, refresh);
+      }
+      await refresh;
+    }));
+    return await readAdminConfig(this.env);
+  }
+
+  // `apps` filters out apps an admin disabled; the cached singleton reconciliation list keeps them.
+  #providedAccounts(config: AdminConfig, apps: boolean): ProvidedAccountInfo[] {
     let result: ProvidedAccountInfo[] = [];
     for (let rec of this.#connectedAccountRecords()) {
       if (!rec.description.singleton && !rec.description.providesUi) continue;
-      // App availability must not remove accounts from the cached singleton reconciliation list.
-      if (refreshApps && config.disabledGatekeepers.includes(rec.vendorId)) continue;
+      // The vendor's binding was removed from this deployment (e.g. Context/Scheduler dropped from
+      // the config): the stored account is dormant, there is nothing left to open or call.
+      if (!this.vendors.has(rec.vendorId)) continue;
+      if (apps && config.disabledGatekeepers.includes(rec.vendorId)) continue;
       // A "disabled" ambient gatekeeper's account stays dormant: don't surface its singleton capsule
       // or management UI. (Its data is preserved, so re-enabling restores it.)
       if (rec.autoProvisioned && ambientGatekeeperMode(config, rec.vendorId) === "disabled") continue;
       result.push({ accountId: rec.id, vendorId: rec.vendorId, description: rec.description });
     }
     return result;
+  }
+
+  /**
+   * Management apps (providesUi accounts) in default nav order. Group and order come from the
+   * vendor's fresh describe(), not the stored account description, so an upgraded gatekeeper's
+   * order applies to existing users. A UI account whose vendor is not ambient gets neither and
+   * lists last at the top level.
+   */
+  async listGatekeeperApps(): Promise<GatekeeperAppInfo[]> {
+    let vendors = await this.#ensureAutoProvisionedAccounts();
+    let config = await this.#refreshAppDescriptions();
+    return this.#providedAccounts(config, true)
+        .filter(account => account.description.providesUi)
+        .map(account => {
+          let vendor = vendors.get(account.vendorId);
+          return {
+            id: account.vendorId,
+            title: account.description.providesUi!.title,
+            icon: account.description.providesUi!.icon,
+            group: vendor?.group,
+            order: vendor?.order,
+            ...(account.description.providesUi!.shell ? { shell: true as const } : {}),
+          };
+        })
+        .toSorted(compareGatekeeperOrder);
   }
 
   /**
@@ -2724,12 +3025,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
-   * Open the full-page management UI for an account that declares one. `context.isAdmin` is supplied
-   * fresh by the caller so admin-gated features reflect the user's current status. Return null if
-   * the app is no longer available when it is opened.
+   * Open the full-page management UI for an account that declares one. The actor is supplied fresh
+   * by the caller so the UI reflects the user's current admin status and display data. Return null
+   * if the app is no longer available when it is opened.
    */
   async startAccountAppUi(
-      accountId: number, options: Pick<AppUiContext, "isAdmin">,
+      accountId: number, actor: ActorContext,
   ): Promise<GatekeeperUiFrame | null> {
     let record = await this.#uiAccountRecord(accountId);
     if (!record) return null;
@@ -2737,7 +3038,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       props: { selectorUserId: this.ctx.id.toString(), appAccountId: accountId },
     });
     return (record.account as unknown as SingletonAccountStub)
-        .startAppUi({ isAdmin: options.isAdmin, userSelectionExchange });
+        .startAppUi({ ...actor, userSelectionExchange });
   }
 
   // The account record behind one of this user's gatekeeper apps, or undefined
@@ -2810,6 +3111,35 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         .selectableGatekeeperUsers(record.vendorId);
   }
 
+  // The provided accounts as the app-host fan-out (./app-host-fanout.ts) sees them.
+  async #appHostAccounts(): Promise<appHost.AppHostAccount[]> {
+    return (await this.listProvidedAccounts()).map(({vendorId, accountId, description}) => ({
+      appId: vendorId,
+      description,
+      stub: this.storage.connectedAccounts.get(accountId)!.account as unknown as appHost.AppHostStub,
+    }));
+  }
+
+  /** Navigation (launcher actions) of every management app (AuthenticatedApi.listAppNavigation). */
+  async listAppNavigation(context: ActorContext) {
+    return appHost.listAppNavigation(await this.#appHostAccounts(), context);
+  }
+
+  /** Record search of one management app (AuthenticatedApi.searchApp). */
+  async searchApp(context: ActorContext, appId: string, query: string) {
+    return appHost.searchApp(await this.#appHostAccounts(), context, appId, query);
+  }
+
+  /** Work queues of the management apps (AuthenticatedApi.getWork). */
+  async getWork(context: ActorContext) {
+    return appHost.getWork(await this.#appHostAccounts(), context);
+  }
+
+  /** Profile cards of the management apps (AuthenticatedApi.getAppProfiles). */
+  async getAppProfiles(context: ActorContext) {
+    return appHost.getAppProfiles(await this.#appHostAccounts(), context);
+  }
+
   /**
    * Make the account's grant cover the resource types `resourceTypeIds` names. Only the
    * gatekeeper knows what it was granted, so it decides: it returns the URL of a consent flow that
@@ -2851,6 +3181,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     subscriber = subscriber.dup();  // keep stub after return
 
     let seenIds = new Set<number>();
+    const forget = (id: number) => {
+      if (seenIds.delete(id)) subscriber.remove(id);
+    };
     let vendorDescriptions = new Map<string, Promise<VendorDescription>>();
 
     // Snapshot the admin config once for this subscription. Changes take effect when the client
@@ -2873,6 +3206,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       }
       if (disabledGatekeeperSet.has(record.vendorId)) {
         return;  // Whole gatekeeper disabled by admin.
+      }
+      if (filter?.expiredOnly && areCredentialsValid(record)) {
+        forget(record.id);
+        return;
       }
       if (filter && !(await checkGatekeeperVendorFilter(
           record.account, record.vendorId, filter))) {
@@ -2923,7 +3260,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
       }
 
-      let credentialsValid = areCredentialsValid(record);
+      // Re-read the record from synchronous DO storage after the async vendor/resource lookups
+      // so a recovery or deletion that occurred mid-flight isn't overwritten by stale state.
+      let current = connectedAccounts.get(record.id);
+      let credentialsValid = current != null && areCredentialsValid(current);
+      if (current == null || (filter?.expiredOnly && credentialsValid)) {
+        forget(record.id);
+        return;
+      }
 
       seenIds.add(record.id);
       subscriber.add(record.id, record.description, vendorDescription,
@@ -2938,10 +3282,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         await notifyAdd(newRecord);
       },
       remove(record: ConnectedAccountRecord): void {
-        if (seenIds.has(record.id)) {
-          subscriber.remove(record.id);
-          seenIds.delete(record.id);
-        }
+        forget(record.id);
       }
     }
 
@@ -3026,7 +3367,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   async startCreationConfigurator(
       accountId: number, resourceTypeId: string, purpose?: "create" | "save")
-      : Promise<GatekeeperUiFrame> {
+      : Promise<ResourceConfiguratorFrame> {
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
     return (record.account as unknown as CreationConfiguratorStub)
@@ -3167,8 +3508,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     // the credentials are live either way, and a record still showing as expired over a failed
     // describe() would send the user back through a reconnect that changes nothing.
     try {
-      record.description = await record.account.describe();
-      this.storage.connectedAccounts.put(record);
+      const description = await record.account.describe();
+      // Preserve any expiry or disconnect that happened while fetching metadata.
+      const current = this.storage.connectedAccounts.get(accountId);
+      if (current == null) return;
+      current.description = description;
+      this.storage.connectedAccounts.put(current);
     } catch (err) {
       logger.warn("failed to refresh the description of a restored account", {
         event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,
@@ -3405,6 +3750,39 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
+   * Advisory pre-connect access description for a candidate resource URL on one of this user's
+   * connected accounts. Enforces deployment admin resource policy before probing the provider,
+   * and falls back to static resource metadata when the vendor does not implement
+   * `describeResourceAccess`.
+   */
+  async describeResourceAccessFor(accountId: number, url: string, opts?: { skipLiveAccess?: boolean })
+      : Promise<{ resource?: SupportedResource; access?: AccessDescription }> {
+    let account = this.storage.connectedAccounts.get(accountId);
+    if (!account) throw new Error("No such account.");
+    let resources = await account.account.getSupportedResources();
+    let resolved = resolveRequestedResource(resources, url);
+    if (!resolved.ok) return {};
+    let resource = resolved.resource;
+    await this.#assertResourceEnabled(account.vendorId, resource);
+    if (opts?.skipLiveAccess || resource.ownerOnly || !resource.hasAccessDescription) {
+      return { resource };
+    }
+    let acct = account.account as unknown as
+        Fetcher<GatekeeperUser & Required<Pick<GatekeeperUser, "describeResourceAccess">>>;
+    try {
+      let access = await acct.describeResourceAccess(url);
+      return access ? { resource, access } : { resource };
+    } catch (error) {
+      // A vendor may advertise `hasAccessDescription` for `Gatekeeper.describeAccess()` without
+      // implementing `GatekeeperUser.describeResourceAccess()`; fall back to static metadata.
+      if (isMissingMethod(error, "describeResourceAccess")) {
+        return { resource };
+      }
+      throw error;
+    }
+  }
+
+  /**
    * Mint a gatekeeper class simulating a new resource of a creatable type (see
    * GatekeeperVendor.createResource()). It belongs to no account; the returned `action` is the
    * creation to queue. A suggested `configuration` must be a URL, for a type that describes one
@@ -3599,14 +3977,4 @@ export class GatekeeperUserSelectionExchangeImpl
     return users.get(users.idFromString(selectorUserId))
         .redeemGatekeeperUserSelection(appAccountId, ticket);
   }
-}
-
-export function normalizeUsername(username: string) {
-  username = username.toLowerCase();
-
-  if (!username.match(/^[a-z][a-z0-9_]*$/)) {
-    throw new Error("Invalid username. Must be alphanumeric starting with a letter.")
-  }
-
-  return username;
 }

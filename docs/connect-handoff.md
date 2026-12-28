@@ -166,6 +166,13 @@ The transport is in `src/features/native-app/authPopup.ts` (under `packages/work
    fallback for older Custom Tabs. Native code validates the exact callback host/path, correlation
    ID and ticket shape, then sends a `cloudflare-os:auth-popup` event only to the originating
    install's main-frame WebView. Wrong, stale or unsolicited callbacks cannot complete a flow.
+   Desktop shells cannot claim the HTTPS callback, so their bridge declares
+   `authentication.callback`, exactly `http://127.0.0.1:<port>/authpopup` (port 1024–65535). The
+   start URL carries it, the browser's correlation record keeps it, and the return goes to
+   `<callback>?id=<id>&ticket=<ticket>` (a query: a loopback listener never sees a fragment). Any
+   other callback value fails the start in the WebView and is refused by the relay. The desktop
+   listener accepts only its exact Host, a registered single-use id and the ticket shape, then
+   dispatches the same event to the originating tab.
 5. The WebView redeems the ticket with its retained nonce over `completeConnectHandoff`, or calls
    `confirmLogin` and continues polling its original login attempt. All server-side user, account,
    nonce, expiry and single-use checks still apply. Native cancellation/failure rejects the

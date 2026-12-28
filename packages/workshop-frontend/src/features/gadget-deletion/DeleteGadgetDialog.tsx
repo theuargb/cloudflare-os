@@ -43,7 +43,7 @@ export const DeleteGadgetDialog = ({
     >
       <Dialog className="responsive-dialog overflow-y-auto p-8">
         <Dialog.Title className="text-lg font-semibold">
-          Delete “{gadget.title}”?
+          {`Delete “${gadget.title}”?`}
         </Dialog.Title>
         <Dialog.Description className="mt-2 text-kumo-subtle">
           This permanently deletes the gadget, its data and its hooks. Its connections stay in the

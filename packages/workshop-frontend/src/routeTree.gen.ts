@@ -12,8 +12,10 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as BlueprintsRouteImport } from './routes/blueprints'
+import { Route as ChatRouteImport } from './routes/chat'
 import { Route as ContextRouteImport } from './routes/context'
 import { Route as ExploreRouteImport } from './routes/explore'
+import { Route as FeedbackRouteImport } from './routes/feedback'
 import { Route as GatekeepersRouteImport } from './routes/gatekeepers'
 import { Route as OutputsRouteImport } from './routes/outputs'
 import { Route as ProfileRouteImport } from './routes/profile'
@@ -42,6 +44,11 @@ const BlueprintsRoute = BlueprintsRouteImport.update({
   path: '/blueprints',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ChatRoute = ChatRouteImport.update({
+  id: '/chat',
+  path: '/chat',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ContextRoute = ContextRouteImport.update({
   id: '/context',
   path: '/context',
@@ -50,6 +57,11 @@ const ContextRoute = ContextRouteImport.update({
 const ExploreRoute = ExploreRouteImport.update({
   id: '/explore',
   path: '/explore',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FeedbackRoute = FeedbackRouteImport.update({
+  id: '/feedback',
+  path: '/feedback',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GatekeepersRoute = GatekeepersRouteImport.update({
@@ -117,8 +129,10 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/blueprints': typeof BlueprintsRoute
+  '/chat': typeof ChatRoute
   '/context': typeof ContextRoute
   '/explore': typeof ExploreRoute
+  '/feedback': typeof FeedbackRoute
   '/gatekeepers': typeof GatekeepersRoute
   '/outputs': typeof OutputsRoute
   '/profile': typeof ProfileRoute
@@ -136,8 +150,10 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/blueprints': typeof BlueprintsRoute
+  '/chat': typeof ChatRoute
   '/context': typeof ContextRoute
   '/explore': typeof ExploreRoute
+  '/feedback': typeof FeedbackRoute
   '/gatekeepers': typeof GatekeepersRoute
   '/outputs': typeof OutputsRoute
   '/profile': typeof ProfileRoute
@@ -156,8 +172,10 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/blueprints': typeof BlueprintsRoute
+  '/chat': typeof ChatRoute
   '/context': typeof ContextRoute
   '/explore': typeof ExploreRoute
+  '/feedback': typeof FeedbackRoute
   '/gatekeepers': typeof GatekeepersRoute
   '/outputs': typeof OutputsRoute
   '/profile': typeof ProfileRoute
@@ -177,8 +195,10 @@ export interface FileRouteTypes {
     | '/'
     | '/admin'
     | '/blueprints'
+    | '/chat'
     | '/context'
     | '/explore'
+    | '/feedback'
     | '/gatekeepers'
     | '/outputs'
     | '/profile'
@@ -196,8 +216,10 @@ export interface FileRouteTypes {
     | '/'
     | '/admin'
     | '/blueprints'
+    | '/chat'
     | '/context'
     | '/explore'
+    | '/feedback'
     | '/gatekeepers'
     | '/outputs'
     | '/profile'
@@ -215,8 +237,10 @@ export interface FileRouteTypes {
     | '/'
     | '/admin'
     | '/blueprints'
+    | '/chat'
     | '/context'
     | '/explore'
+    | '/feedback'
     | '/gatekeepers'
     | '/outputs'
     | '/profile'
@@ -235,8 +259,10 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminRoute: typeof AdminRoute
   BlueprintsRoute: typeof BlueprintsRoute
+  ChatRoute: typeof ChatRoute
   ContextRoute: typeof ContextRoute
   ExploreRoute: typeof ExploreRoute
+  FeedbackRoute: typeof FeedbackRoute
   GatekeepersRoute: typeof GatekeepersRoute
   OutputsRoute: typeof OutputsRoute
   ProfileRoute: typeof ProfileRoute
@@ -274,6 +300,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof BlueprintsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/chat': {
+      id: '/chat'
+      path: '/chat'
+      fullPath: '/chat'
+      preLoaderRoute: typeof ChatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/context': {
       id: '/context'
       path: '/context'
@@ -286,6 +319,13 @@ declare module '@tanstack/react-router' {
       path: '/explore'
       fullPath: '/explore'
       preLoaderRoute: typeof ExploreRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/feedback': {
+      id: '/feedback'
+      path: '/feedback'
+      fullPath: '/feedback'
+      preLoaderRoute: typeof FeedbackRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/gatekeepers': {
@@ -379,8 +419,10 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRoute: AdminRoute,
   BlueprintsRoute: BlueprintsRoute,
+  ChatRoute: ChatRoute,
   ContextRoute: ContextRoute,
   ExploreRoute: ExploreRoute,
+  FeedbackRoute: FeedbackRoute,
   GatekeepersRoute: GatekeepersRoute,
   OutputsRoute: OutputsRoute,
   ProfileRoute: ProfileRoute,

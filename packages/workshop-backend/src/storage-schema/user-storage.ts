@@ -6,7 +6,7 @@
 
 import { createTypedStorage, collection } from "@gadgets/typed-storage";
 import type {
-  AiChatAuthorInfo, AiModelConfig, BlueprintMetadata, BlueprintOutput, BlueprintUnpublishedChanges, BoundHookInfo,
+  AdminAccessGrant, AiChatAuthorInfo, AiModelConfig, BlueprintMetadata, BlueprintOutput, BlueprintUnpublishedChanges, BoundHookInfo, GadgetLook,
   WorkspaceMetadata, WorkpieceId, UserNotification, ChatTimelineHead, WorkspaceSummary, UserPreferences,
 } from "@gadgets/workshop-shared/api";
 import { chatKey } from "./overseer-storage.js";
@@ -237,11 +237,25 @@ export type WorkspaceOutputEntry = {
 
   /** The format the gadget was built as, if it was instantiated from a blueprint declaring one. */
   output?: BlueprintOutput;
+
+  /** How to draw the gadget's icon, if its creator guessed (GadgetSummary.look). */
+  look?: GadgetLook;
 };
 
 type OutputRecord = WorkspaceOutputEntry & {
   // The workspace containing this output (an Overseer DO id).
   workspaceId: string;
+};
+
+/**
+ * Exponentially decayed visit frequency for one workspace or library output, keyed by
+ * `visitTargetKey()` in `UserStorage.visitScores` (see `src/frecency.ts`).
+ */
+export type VisitScoreEntry = {
+  /** Decayed visit count as of `updatedAt`. */
+  score: number;
+  /** Epoch ms when `score` was last updated. */
+  updatedAt: number;
 };
 
 /**
@@ -350,6 +364,9 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       quickModel: <string | null>null,
       preferredModel: <string | null>null,
       onboardingCompleted: false,
+      // Small UI preferences of the user (finished tours, gatekeeper app preferences, UI language),
+      // key → string value; validated and bounded by ui-preferences.ts.
+      uiPreferences: <Record<string, string>>{},
 
       // Central push subscriptions, keyed by the install-scoped device key the service returns, so a
       // device that registers again replaces its own subscription. Phones and browsers are kept
@@ -375,15 +392,36 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       // What the user last chose in the app (see AuthenticatedApi.subscribeToPreferences()).
       preferences: <UserPreferences>{},
 
+      // Exponentially decayed visit scores per workspace/output (see src/frecency.ts).
+      visitScores: <Record<string, VisitScoreEntry>>{},
+
       // Per-user free-tier daily LLM-call counter (only used when ENABLE_CLOUDFLARE_LIMITS is on).
       // Stores the current UTC day and the calls made that day; a stale `day` implicitly resets the
       // count. Folds the former standalone RateLimitDO into the user object.
       dailyLlmCount: <{ day: string; count: number } | null>null,
 
+      // The one grant that lets deployment admins read the content of every workspace this user
+      // owns: the live one, or the last one until it is pruned; null when none was given. It is
+      // kept here alone: a workspace asks this account for it and never holds a copy.
+      accountAdminGrant: <AdminAccessGrant | null>null,
+
       // `passwordHash` value as passed to `login()`, but with an extra round of SHA-256 applied.
       //
       // null = password disabled (e.g. because some other auth mechanism is used)
       passwordHashHash: <Uint8Array | null>null,
+      // The username the password hash is salted with, when it is not the account id (an email
+      // account's password sign-in, see auth/sign-in-links.ts); null = the account id.
+      passwordUsername: <string | null>null,
+      // Whether an admin set the password (AdminApi.setTemporaryPassword); changePassword clears it.
+      passwordTemporary: false,
+      // On a sign-in identity object (a DO named by a linked username or email, or a retired
+      // account merged into another): the account id this identity signs in to. null on accounts
+      // and unlinked names. See auth/sign-in-links.ts.
+      linkedTo: <string | null>null,
+      // On an account: every identity whose `linkedTo` is this account, sorted.
+      linkedSignIns: <string[]>[],
+      // On an account: ids of the accounts merged into it (a subset of linkedSignIns), sorted.
+      mergedAccounts: <string[]>[],
       // Current profile revision, bumped every time the user updates their
       // public-facing profile. Currently this is only bumped when the user
       // changes their display name.

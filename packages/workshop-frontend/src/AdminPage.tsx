@@ -2,9 +2,11 @@ import { useState, useEffect, useRef, type ChangeEvent } from 'react'
 import { RpcStub } from 'capnweb'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { Switch, Textarea, Input, Button, Tabs, Loader, useKumoToastManager } from '@cloudflare/kumo'
-import { Eye, Hexagon, MagnifyingGlass, ShieldWarning, UserPlus } from '@phosphor-icons/react'
+import { Eye, Headset, Hexagon, MagnifyingGlass, ShieldWarning, UserPlus } from '@phosphor-icons/react'
 import { useAuthenticatedApi } from './AuthContext'
-import { AdminApi, AdminFormat, AdminResourceVendor, AdminSettingsView, AmbientGatekeeperMode, DeploymentUpdateStatus, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_ANNOUNCEMENT_LENGTH, MAX_SITE_NAME_LENGTH, DEFAULT_SITE_NAME, BannerColor, BANNER_COLORS, DEFAULT_BANNER_COLOR } from '@gadgets/workshop-shared/api'
+import { ADMIN_CONNECTION_ID, AdminApi, AdminFormat, AdminResourceVendor, AdminSettingsView, AmbientGatekeeperMode, DeploymentUpdateStatus, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_ANNOUNCEMENT_LENGTH, MAX_SITE_NAME_LENGTH, DEFAULT_SITE_NAME, BannerColor, BANNER_COLORS, DEFAULT_BANNER_COLOR } from '@gadgets/workshop-shared/api'
+import { useRefreshServerConfig } from './ServerConfigContext'
+import { useUiFeatureFlag } from './FeatureFlagsContext'
 import { applyAccentColor, DEFAULT_ACCENT_COLOR } from './theme'
 import { cacheBustSiteLogoUrl, prepareSiteLogo } from './siteLogoUtils'
 import SiteLogo from './components/SiteLogo'
@@ -13,7 +15,12 @@ import AdminFormatsPanel from './components/format/AdminFormatsPanel'
 import { AdminModelsPanel } from './features/ai-models/AdminModelsPanel'
 import { AdminUpdatesPanel } from './features/deployment-updates/AdminUpdatesPanel'
 import { AdminAuditPanel } from './features/admin-audit/AdminAuditPanel'
+import { auditFilterOf } from './features/admin-audit/auditFilter'
+import { AdminUsersPanel } from './features/admin-users/AdminUsersPanel'
 import { auditSettingsOf, type AuditSettings } from './features/admin-audit/auditSettings'
+import { AdminReportsPanel } from './features/admin-reports/AdminReportsPanel'
+import { reportSearchOf } from './features/admin-reports/reportFilter'
+import { reportRetentionOf, type ReportRetention } from './features/admin-reports/reportSettings'
 import { latestReads } from './features/deployment-updates/latestReads'
 import { probeRouterTag } from './features/deployment-updates/probeRouterTag'
 import { RestrictedWebFetchCard } from './features/web-fetch/RestrictedWebFetchCard'
@@ -41,8 +48,9 @@ const BANNER_SWATCH: Record<BannerColor, string> = {
 }
 
 export default function AdminPage() {
-  const { authenticatedApi, isAdmin } = useAuthenticatedApi()
+  const { authenticatedApi, isAdmin, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
   const toasts = useKumoToastManager()
+  const refreshServerConfig = useRefreshServerConfig()
   useDocumentTitle('Admin')
 
   // The admin capability (minted once via getAdminApi; null until loaded / for non-admins). Wrapped
@@ -97,6 +105,10 @@ export default function AdminPage() {
   // Whether gadgets may be shared to view only, as static snapshots.
   const [snapshotSharingEnabled, setSnapshotSharingEnabled] = useState(true)
   const [savingSnapshotSharing, setSavingSnapshotSharing] = useState(false)
+  // Whether users may talk with the agent in voice mode, and whether the gateway can serve it.
+  const [voiceModeEnabled, setVoiceModeEnabled] = useState(false)
+  const [voiceModeReady, setVoiceModeReady] = useState(false)
+  const [savingVoiceMode, setSavingVoiceMode] = useState(false)
 
   // Gatekeeper resource config, and the set of resource keys ("vendorId\u0000urlPattern") busy toggling.
   const [resourceVendors, setResourceVendors] = useState<AdminResourceVendor[]>([])
@@ -116,14 +128,25 @@ export default function AdminPage() {
   const [reloadAuditSettings] = useState(() =>
     latestReads<AdminSettingsView>((view) => setAuditSettings(auditSettingsOf(view))))
 
-  // The tab lives in the URL so the notice can link to one, and so do the Audit tab's filters;
-  // changing either replaces the history entry on the same route, which keeps this component and
-  // its drafts.
+  // How long feedback reports are kept, null while the backend has no feedback report store or takes no
+  // reports, and so no Reports tab.
+  const [reportRetention, setReportRetention] = useState<ReportRetention | null>(null)
+  const [reloadReportRetention] = useState(() =>
+    latestReads<AdminSettingsView>((view) => setReportRetention(reportRetentionOf(view))))
+  // The Reports tab's retention, null too while the user's `feedback-reports` flag is off.
+  const reportsTab = useUiFeatureFlag('feedback-reports').enabled ? reportRetention : null
+
+  // The tab lives in the URL so the notice can link to one, and so do the Audit tab's filters and
+  // the Reports tab's, with the report that is open; changing any of them stays on the same route,
+  // which keeps this component and its drafts.
   const navigate = useNavigate()
-  const { tab: requestedTab, ...auditFilter } = useSearch({ from: '/admin' })
-  const activeTab = resolveAdminTab(requestedTab, {
+  const search = useSearch({ from: '/admin' })
+  const auditFilter = auditFilterOf(search)
+  const { report: openReportId, ...reportFilter } = reportSearchOf(search)
+  const activeTab = resolveAdminTab(search.tab, {
     updatesAvailable: updateStatus === 'pending' ? 'pending' : updateStatus !== null,
     auditAvailable: auditSettings !== null,
+    reportsAvailable: reportsTab !== null,
   })
   const handleTabChange = (tab: string) => {
     if (isAdminTab(tab)) void navigate({ to: '/admin', search: { tab }, replace: true })
@@ -146,6 +169,8 @@ export default function AdminPage() {
     setSignupsEnabled(view.signupsEnabled)
     setUserSearchEnabled(view.userSearchEnabled)
     setSnapshotSharingEnabled(view.snapshotSharingEnabled)
+    setVoiceModeEnabled(view.voiceModeEnabled)
+    setVoiceModeReady(view.voiceModeReady)
     setSavedSiteName(view.siteName)
     setSiteNameDraft(view.siteName)
     setSiteLogoUrl(view.siteLogo?.url ?? null)
@@ -164,6 +189,7 @@ export default function AdminPage() {
     setFormats(view.formats)
     setGatewayModels(view.gatewayModels)
     setAuditSettings(auditSettingsOf(view))
+    setReportRetention(reportRetentionOf(view))
   }
 
   // Mint the admin capability once (the access check happens server-side) and load settings.
@@ -270,6 +296,8 @@ export default function AdminPage() {
     )
     try {
       await admin.api.setGatekeeperMode(vendorId, enabled ? 'enabled' : 'disabled')
+      // The admin connection's switch is also in the server config this page's other views read.
+      if (vendorId === ADMIN_CONNECTION_ID) refreshServerConfig()
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Update failed'
       toasts.add({ title: message, variant: 'error' })
@@ -400,6 +428,21 @@ export default function AdminPage() {
     }
   }
 
+  const handleVoiceModeToggle = async (enabled: boolean) => {
+    if (!admin) return
+    setSavingVoiceMode(true)
+    setVoiceModeEnabled(enabled) // optimistic
+    try {
+      await admin.api.setVoiceModeEnabled(enabled)
+    } catch (err) {
+      setVoiceModeEnabled(!enabled) // revert
+      const message = err instanceof Error ? err.message : 'Update failed'
+      toasts.add({ title: message, variant: 'error' })
+    } finally {
+      setSavingVoiceMode(false)
+    }
+  }
+
   const handleSaveSiteName = async () => {
     if (!admin) return
     setSavingSiteName(true)
@@ -511,13 +554,18 @@ export default function AdminPage() {
           { value: 'formats', label: 'Formats' },
           { value: 'models', label: 'Models' },
           { value: 'access', label: 'Access' },
+          { value: 'users', label: 'Users' },
           ...(auditSettings !== null ? [{ value: 'audit', label: 'Audit' }] : []),
+          ...(reportsTab !== null ? [{ value: 'reports', label: 'Reports' }] : []),
           // Also listed while a requested Updates tab waits for the status, so it shows as selected.
           ...(activeTab === 'updates' || (updateStatus !== null && updateStatus !== 'pending')
             ? [{ value: 'updates', label: 'Updates' }]
             : []),
         ]}
       />
+
+      {/* Accounts and their sign-ins */}
+      {activeTab === 'users' && <AdminUsersPanel admin={admin.api} />}
 
       {/* Deploy-flow updates */}
       {activeTab === 'updates' && (
@@ -540,10 +588,24 @@ export default function AdminPage() {
       {activeTab === 'audit' && auditSettings !== null && (
         <AdminAuditPanel
           admin={admin.api}
+          userId={isCurrentUserConfirmed ? currentUser?.id : undefined}
           settings={auditSettings}
           onSettingsChanged={() => reloadAuditSettings(() => admin.api.getSettings())}
           filter={auditFilter}
           onFilterChange={(filter) => void navigate({ to: '/admin', search: { tab: 'audit', ...filter }, replace: true })}
+        />
+      )}
+
+      {/* Feedback reports and their retention */}
+      {activeTab === 'reports' && reportsTab !== null && (
+        <AdminReportsPanel
+          admin={admin.api}
+          retention={reportsTab}
+          onSettingsChanged={() => reloadReportRetention(() => admin.api.getSettings())}
+          filter={reportFilter}
+          // Keeps the open report out of the URL: a change of filter is made from the list.
+          onFilterChange={(filter) => void navigate({ to: '/admin', search: { tab: 'reports', ...filter }, replace: true })}
+          reportId={openReportId}
         />
       )}
 
@@ -633,6 +695,35 @@ export default function AdminPage() {
                 checked={snapshotSharingEnabled}
                 disabled={savingSnapshotSharing}
                 onCheckedChange={handleSnapshotSharingToggle}
+              />
+            </div>
+          </div>
+
+          <div className="bg-kumo-elevated border border-kumo-line rounded-xl p-6">
+            <div className="flex items-center gap-4">
+              <div className="w-9 h-9 rounded-lg flex-shrink-0 flex items-center justify-center bg-kumo-tint">
+                <Headset size={18} className="text-kumo-subtle" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h2 className="text-lg font-semibold text-kumo-strong">Voice mode</h2>
+                <p className="text-sm text-kumo-subtle mt-0.5">
+                  Let users talk hands-free with a voice assistant that passes their requests to
+                  the agent and retells its answers. The assistant is OpenAI&rsquo;s realtime model,
+                  started through this deployment&rsquo;s AI Gateway; the audio goes directly
+                  between the browser and OpenAI. Billed to this deployment and not counted against
+                  users&rsquo; usage limits. Applies on each user&rsquo;s next connection.
+                </p>
+                {!voiceModeReady && (
+                  <p className="text-sm text-kumo-danger mt-1">
+                    Needs the OpenAI provider enabled under AI models.
+                  </p>
+                )}
+              </div>
+              <Switch
+                aria-label="Allow voice mode"
+                checked={voiceModeEnabled}
+                disabled={savingVoiceMode || (!voiceModeReady && !voiceModeEnabled)}
+                onCheckedChange={handleVoiceModeToggle}
               />
             </div>
           </div>
@@ -1152,7 +1243,7 @@ export default function AdminPage() {
                       )
                     })}
                   </div>
-                ) : (
+                ) : vendor.resources.length > 0 && (
                   <p className="text-xs text-kumo-subtle px-3 py-1">
                     {vendor.resources.length} resource{vendor.resources.length === 1 ? '' : 's'} hidden while disabled.
                   </p>

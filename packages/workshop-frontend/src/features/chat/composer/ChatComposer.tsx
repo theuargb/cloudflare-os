@@ -11,12 +11,11 @@ import {
   type SetStateAction,
 } from "react";
 import { DropdownMenu, useKumoToastManager } from "@cloudflare/kumo";
-import { Brain, DotsThree, File as FileIcon } from "@phosphor-icons/react";
+import { Brain, DotsThree, File as FileIcon, HeadsetIcon } from "@phosphor-icons/react";
 import { RpcStub } from "capnweb";
 import type {
   AiChatAuthorInfo,
   ChatMessageOptions,
-  GatekeeperClient,
   OutputFormatOffer,
   Overseer,
   SlashCommandChoice,
@@ -52,7 +51,10 @@ import ComposerAddMenu from "./ComposerAddMenu";
 import { ComposerDictationButton } from "./ComposerDictationButton";
 import { ComposerDictationStrip } from "./ComposerDictationStrip";
 import { ComposerModelSelector, type SelectedModel } from "./ComposerModelSelector";
+import { ComposerModeSelector, type ComposerMode } from "./ComposerModeSelector";
 import { useComposerDraft } from "./draft/useComposerDraft";
+import { VoiceCallBar } from "../../voice/VoiceCallBar";
+import type { VoiceCallController, VoiceCallSnapshot } from "../../voice/voice-call";
 import { buildComposerSubmission } from "./composerSubmission";
 import {
   applyComposerTextEdit,
@@ -61,7 +63,7 @@ import {
   resolveComposerSlashCommand,
   type ComposerDocument,
 } from "./composerDocument";
-import { useComposerResources } from "./useComposerResources";
+import { useComposerResources, type CreatedCapsuleGatekeeper } from "./useComposerResources";
 import { useComposerEditorLayout } from "./useComposerEditorLayout";
 import { FocusChip } from "../../gadget-focus/FocusChip";
 import { messageFocusOf, type FocusOffer } from "../../gadget-focus/paneFocus";
@@ -85,14 +87,19 @@ const applyStateAction = <T,>(value: T, action: SetStateAction<T>): T =>
 export const ChatComposer = ({
   createCapsuleGatekeeper,
   getOverseer,
+  overseer,
+  ownsWorkspace,
+  deferToReplacementSession,
   onSend,
   focusOffer,
   onFocusOfferUsed,
+  latestFocusOffer,
   isAgentActive,
   models,
   selectedModel,
   modelsLoading,
   onModelChange,
+  mode,
   pendingConsoleLogCount = 0,
   consoleLogPreview = "",
   consoleLogSeverity = "info",
@@ -109,6 +116,7 @@ export const ChatComposer = ({
   blockedReason,
   chatKey,
   onStop,
+  voice,
   queuedSteers,
   showThinkingTraces = true,
   onToggleThinkingTraces,
@@ -116,12 +124,18 @@ export const ChatComposer = ({
   createCapsuleGatekeeper: (
     accountId: number,
     url: string,
-  ) => Promise<RpcStub<GatekeeperClient<any>> | null>;
+  ) => Promise<CreatedCapsuleGatekeeper | null>;
   /**
    * Returns an overseer stub, used by the attach modal to create gatekeepers. Can be async
    * to support lazy provisional-gadget creation on the Home page.
    */
   getOverseer: () => Promise<RpcStub<Overseer>> | RpcStub<Overseer>;
+  /** Live overseer when composing inside an existing workspace, for `ownerOnly` connect warnings. */
+  overseer?: RpcStub<Overseer>;
+  /** Whether the user owns the workspace, for the attach modal (see GatekeeperModal's). */
+  ownsWorkspace?: boolean;
+  /** Whether a restart replaces the session `getOverseer` returns (see useComposerResources). */
+  deferToReplacementSession?: boolean;
   onSend: (
     message: string | SlashCommandRequest,
     modelId: string | null,
@@ -137,12 +151,19 @@ export const ChatComposer = ({
    * with one message at most, so stop offering it: a follow-up on the same topic doesn't need it.
    */
   onFocusOfferUsed?: (offerId: number) => void;
+  /**
+   * The last focus offer made, offered here or not: a message sent turns down each made up to it,
+   * which a pane shown again would offer anew. `focusOffer`'s when not given.
+   */
+  latestFocusOffer?: number;
   isAgentActive: boolean;
   models: AiChatAuthorInfo[];
   selectedModel: SelectedModel;
   /** True until `models` and the model a new chat starts on have loaded. */
   modelsLoading?: boolean;
   onModelChange: (modelId: string | null) => void;
+  /** The chat's mode, or for a new chat the mode it starts in, shown beside the model. */
+  mode?: ComposerMode;
   pendingConsoleLogCount?: number;
   consoleLogPreview?: string;
   consoleLogSeverity?: "error" | "warn" | "info";
@@ -174,6 +195,9 @@ export const ChatComposer = ({
   chatKey?: number | null;
   /** Stops the agent; rejects, once the failure is reported, if it could not. */
   onStop?: () => Promise<void>;
+  /** The tab's voice-mode call, and the chat this composer posts to (null: a new chat). Offers the
+   * Headset button, and replaces the editor while the call talks in this chat. */
+  voice?: { controller: VoiceCallController; snapshot: VoiceCallSnapshot; chatId: number | null };
   /** Texts of the steers queued for the agent, which Stop moves into the draft. */
   queuedSteers?: readonly string[];
   showThinkingTraces?: boolean;
@@ -184,6 +208,7 @@ export const ChatComposer = ({
    * pre-approval catalog and proactively offer to pre-approve its actions. */
 }) => {
   const toasts = useKumoToastManager();
+  const inCall = !!voice && voice.snapshot.phase !== "idle" && voice.snapshot.chatId === voice.chatId;
   const {
     attachments: pendingAttachments,
     addFiles,
@@ -238,7 +263,7 @@ export const ChatComposer = ({
   // so ordinary caret movement doesn't have to re-render the composer.
   const [cursorPosition, setCursorPosition] = useState(0);
   const pickerCaretRef = useRef<{key: string | null; text: string}>({key: null, text: ""});
-  const { authenticatedApi } = useAuthenticatedApi();
+  const { authenticatedApi, currentUser } = useAuthenticatedApi();
   const vendorBranding = useVendorBranding(authenticatedApi);
   const selectedSlashCommandRef = useRef(selectedSlashCommand);
   selectedSlashCommandRef.current = selectedSlashCommand;
@@ -286,18 +311,22 @@ export const ChatComposer = ({
     refineUrl,
     scanAt: scanForResourceUrl,
   } = useComposerResources({
+    viewerId: currentUser?.id,
     createCapsuleGatekeeper,
+    getOverseer,
+    deferToReplacementSession,
     getDocumentSnapshot,
     commitDocumentEdit,
     capsuleTokenText: (description, vendorId) =>
       (vendorId && vendorBranding.get(vendorId)?.logoUrl ? CAPSULE_LOGO_SLOT : "") +
       description.title,
     onConnectionCreated: () => connectionCreatedRef.current(),
-    onSelectionRequest: (selection, documentRevision) => {
+    onSelectionRequest: (selection, documentRevision, options) => {
       requestAnimationFrame(() => {
         if (getDocumentSnapshot().documentRevision !== documentRevision) return;
         const textarea = composerTextareaRef.current;
         if (!textarea) return;
+        if (options?.ifFocused && document.activeElement !== textarea) return;
         textarea.focus();
         textarea.setSelectionRange(selection.start, selection.end);
         syncPickerCaret(selection.end);
@@ -594,9 +623,11 @@ export const ChatComposer = ({
         focus: offeredFocus && typeof message === "string" ? messageFocusOf(offeredFocus.focus) : undefined,
       });
       clearSentAttachments(attachmentsSnapshot);
-      // The offer was this message's, sent or dismissed; one that arrived meanwhile still stands.
-      // A slash command never carries the focus (its chip is hidden), so it leaves the offer be.
-      if (focusOffer && typeof message === "string") onFocusOfferUsed?.(focusOffer.offerId);
+      // The offers made by the time it was sent were this message's, sent or dismissed; one that
+      // arrived meanwhile still stands. A slash command never carries the focus (its chip is
+      // hidden), so it leaves the offers be.
+      const spent = latestFocusOffer ?? focusOffer?.offerId;
+      if (spent !== undefined && typeof message === "string") onFocusOfferUsed?.(spent);
       if (!completeDraftSend(draftSend)) return;
       replaceComposerDocument({ text: "", capsules: [], formats: [], command: null });
     } finally {
@@ -833,6 +864,15 @@ export const ChatComposer = ({
           disabled={isSending}
           onRemove={removeAttachment}
         />
+        {inCall ? (
+          <VoiceCallBar
+            controller={voice.controller}
+            snapshot={voice.snapshot}
+            isAgentActive={isAgentActive}
+            onStop={onStop}
+          />
+        ) : (
+          <>
         {offeredFocus && (
           <div className="flex px-3 pt-2.5">
             <FocusChip
@@ -1054,14 +1094,18 @@ export const ChatComposer = ({
             }}
           />
         )}
+          </>
+        )}
 
-        {/* Footer row: add, voice typing, and options left; model and send right */}
-        <div className="flex items-center justify-between gap-1.5 px-3 pb-1.5">
+        {/* Footer row: add, voice typing, and options left; mode, model and send right. In the
+            narrowest pane the right side, which the model name gives way to first, cannot fit
+            beside the left with both Stop and Send showing, so it wraps to a line of its own. */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pb-1.5">
           <div className="flex shrink-0 items-center gap-1.5">
             <ComposerAddMenu
               anchorRef={promptCardRef}
               catalogVersion={catalogVersion}
-              disabled={isBlocked}
+              disabled={isBlocked || inCall}
               getOverseer={getOverseer}
               chatExists={!newChat}
               skillSelected={selectedSlashCommand !== null}
@@ -1070,7 +1114,7 @@ export const ChatComposer = ({
               onAddConnection={handleAttachOpen}
               onSelectSkill={selectSkillFromAddMenu}
             />
-            {dictation.supported && (
+            {dictation.supported && !inCall && (
               <ComposerDictationButton
                 status={dictation.status}
                 disabled={isBlocked || isSending}
@@ -1124,14 +1168,29 @@ export const ChatComposer = ({
           </div>
 
           {/* Right actions */}
-          <div className="ml-auto flex min-w-0 flex-shrink items-center gap-1.5">
+          <div className="ml-auto flex min-w-0 flex-1 basis-[13rem] items-center justify-end gap-1.5">
+              {mode && <ComposerModeSelector {...mode} />}
               <ComposerModelSelector
                 models={models}
                 selectedModel={selectedModel}
                 loading={modelsLoading}
                 onModelChange={onModelChange}
               />
-              {isAgentActive && onStop && (
+              {voice && voice.snapshot.phase === "idle" && (
+                <WorkshopIconButton
+                  onClick={() => {
+                    // A call takes the microphone; words dictated so far are dropped.
+                    dictation.discard();
+                    void voice.controller.start(voice.chatId);
+                  }}
+                  disabled={isBlocked}
+                  className="!h-10 !w-10 sm:!h-8 sm:!w-8"
+                  aria-label="Start voice mode"
+                >
+                  <HeadsetIcon size={16} />
+                </WorkshopIconButton>
+              )}
+              {!inCall && isAgentActive && onStop && (
                 // A steer still being sent can't be handed back to the draft yet.
                 <WorkshopIconButton
                   onClick={handleStop}
@@ -1150,7 +1209,7 @@ export const ChatComposer = ({
                   </svg>
                 </WorkshopIconButton>
               )}
-              {(!isAgentActive || !onStop || canSteer) && (
+              {!inCall && (!isAgentActive || !onStop || canSteer) && (
                 <WorkshopIconButton
                   onClick={submitMessage}
                   disabled={!canSend && !canSteer}
@@ -1180,12 +1239,14 @@ export const ChatComposer = ({
         open={attachModalOpen}
         onClose={closeAttachModal}
         getOverseer={getOverseer}
+        overseer={overseer}
         onCreated={attachCreated}
         initialVendorId={attachModalPrefill?.resolution.vendorId}
         initialResourceUrl={attachModalPrefill?.url}
         initialResourceTypeId={attachModalPrefill?.resolution.resourceTypeId}
         initialResourceUrlPattern={attachModalPrefill?.resolution.resourceUrlPattern}
         initialAccountId={attachModalPrefill?.resolution.accountId}
+        ownsWorkspace={ownsWorkspace}
       />
     </div>
   );

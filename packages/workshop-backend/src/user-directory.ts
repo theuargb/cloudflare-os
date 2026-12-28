@@ -212,6 +212,20 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
     return row ? { title: clamp(row.title), ownerId: row.owner_id } : null;
   }
 
+  /** Forget a user: an account merged into another (AdminApi.mergeAccounts), which no longer signs
+   * in as itself. */
+  removeUser(id: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM users WHERE id = ?", id);
+    this.ctx.storage.sql.exec("DELETE FROM user_activity WHERE id = ?", id);
+  }
+
+  /** Whether any password account (an id that is not an email) is listed: what decides whether a
+   * first Cloudflare Access sign-in offers to link an existing account. */
+  hasPasswordAccounts(): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM users WHERE instr(id, '@') = 0 LIMIT 1")
+        .toArray().length > 0;
+  }
+
   /**
    * Case-insensitive substring search over name and id, excluding every id in `excludeIds`.
    * The id is indexed first so an exact id starts at position one; ties sort by id then name.

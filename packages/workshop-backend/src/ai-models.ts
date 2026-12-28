@@ -34,14 +34,15 @@ import {
 } from "@gadgets/workshop-shared/api";
 import { traceChat } from "./agent-tracing.js";
 import {
-  AUTO_ROUTER_PROVIDER_NAMES, AiGatewayConfig, getAiGatewayConfig, getGatewayModels,
-  type AiGatewayLogRoute,
+  AUTO_ROUTER_PROVIDER_NAMES, AiGatewayConfig, CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
+  bindingFetch, getAiGatewayConfig, getGatewayModels, type AiGatewayLogRoute,
 } from "./ai-gateway.js";
 import { completeText } from "./ai-invoke.js";
 import { bridgePdfAttachments } from "./chat-attachment-pdf.js";
 import {
   estimateSharedHeadTokens, hasGpt56PromptCaching, splitSystemPrompt,
 } from "./system-prompt-blocks.js";
+import { semantykaEndpoint } from "./semantyka.js";
 
  /**
   * Routing to bill a user's own Cloudflare account for inference (BYOK path once the free tier is
@@ -301,6 +302,20 @@ function workersAiCompat(catalog: CatalogEntry | undefined): OpenAICompletionsCo
     supportsReasoningEffort: true,
   };
 }
+
+// Compat flags for Semantyka's chat-completions endpoint, set rather than left to pi's URL
+// detection, which knows nothing of the host. Checked against the live endpoint: it takes
+// max_completion_tokens and streams usage. `store` and reasoning effort are not sent, and the
+// system prompt rides the `system` role, which every model behind it reads (some open models
+// silently drop `developer`; see the Ollama case in getModelDirect).
+const SEMANTYKA_COMPAT: OpenAICompletionsCompat = {
+  supportsStore: false,
+  supportsDeveloperRole: false,
+  supportsReasoningEffort: false,
+  supportsUsageInStreaming: true,
+  maxTokensField: "max_completion_tokens",
+  supportsLongCacheRetention: false,
+};
 
 // Build the pi model descriptor for reaching a provider's own native API through an AI Gateway
 // (the platform's or a user's). `gatewayUrl` is a gateway root -- over HTTPS
@@ -592,7 +607,8 @@ function makeHandle(args: HandleArgs): ModelHandle {
         // either with a quick request. Managed-effort Anthropic models must use adaptive
         // thinking, so select their lowest effort; other Anthropic models disable it (or omit
         // the unsupported off setting). For OpenAI Responses, passing no reasoningEffort disables
-        // reasoning.
+        // reasoning. Workers AI's Gemma 4 26B enables thinking by default and ignores
+        // `reasoning_effort: "none"`, so disable it via pi's `samplingParams`.
         ...(thinking
             ? (args.reasoning === undefined
                 ? apiExtras
@@ -600,7 +616,10 @@ function makeHandle(args: HandleArgs): ModelHandle {
             : args.model.api === "anthropic-messages"
                 ? (anthropicCompat?.supportsMidConvoEffort === true
                     ? { effort: "low" } : { thinkingEnabled: false })
-                : {}),
+                : args.model.provider === "cloudflare-workers-ai" &&
+                    args.model.id === "@cf/google/gemma-4-26b-a4b-it"
+                    ? { samplingParams: { chat_template_kwargs: { enable_thinking: false } } }
+                    : {}),
         ...options,
         ...(fetch !== undefined ? { fetch } : {}),
         ...(args.apiKey !== undefined ? { apiKey: args.apiKey } : {}),
@@ -838,6 +857,12 @@ function toWellFormedJson(value: unknown): unknown {
 export function getModel(env: Cloudflare.Env, config: AiModelConfig,
                          initiator: AiChatAuthorInfo,
                          options: ModelRoutingOptions = {}): ModelHandle {
+  // Semantyka is served by its own endpoint, never through an AI Gateway, so not through a
+  // user's either.
+  if (config.provider === "semantyka") {
+    return getModelViaSemantyka(env, config, options.sessionAffinity);
+  }
+
   // BYOK: a connected user's own Cloudflare account pays for everything (all providers, including
   // Workers AI), routed through the user's own AI Gateway with unified billing. Honored regardless
   // of whether a platform AI Gateway is configured, so connected users are always billed correctly.
@@ -855,6 +880,37 @@ export function getModel(env: Cloudflare.Env, config: AiModelConfig,
   }
 
   return getModelDirect(config, options.sessionAffinity);
+}
+
+// Semantyka models run on the deployment's own Semantyka endpoint with its key, whichever route
+// the other providers take: AI Gateway does not serve the provider, and the deployment pays for
+// these requests even for a user billed through their own gateway. No gateway sees them, so their
+// cost is the catalog estimate (zero) and they carry no AI Gateway log route.
+function getModelViaSemantyka(env: Cloudflare.Env, config: AiModelConfig,
+                              sessionAffinity?: string): ModelHandle {
+  const endpoint = semantykaEndpoint(env);
+  if (!endpoint) {
+    throw new Error("Semantyka is not configured on this deployment: it needs SEMANTYKA_API_KEY.");
+  }
+  return makeHandle({
+    model: {
+      id: config.model,
+      name: config.model,
+      api: "openai-completions",
+      provider: "semantyka",
+      baseUrl: endpoint.baseUrl,
+      // The endpoint takes no reasoning effort, so no level is offered and a set one asks for
+      // nothing. Streamed reasoning_content still arrives as thinking.
+      reasoning: false,
+      // Every Semantyka model takes images, unless an added model's capabilities say it does not.
+      input: config.capabilities?.imageInput === false ? ["text"] : ["text", "image"],
+      cost: ZERO_COST,
+      ...modelTokenWindow(config, undefined),
+      compat: SEMANTYKA_COMPAT,
+    },
+    apiKey: endpoint.apiKey,
+    sessionAffinity,
+  });
 }
 
 // Route inference through the user's own account (unified billing) via their account's default AI
@@ -900,14 +956,6 @@ function getModelViaUserGateway(
   });
 }
 
-/**
- * Placeholder auth value for binding-routed requests. pi's API impls require an API key or a
- * recognized auth header (authorization, x-api-key, cf-aig-authorization) before dispatch;
- * binding calls are pre-authenticated in-account, so this satisfies the check and the gateway
- * recognizes and strips it rather than treating it as a BYOK provider key.
- */
-const CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL = "cloudflare-gateway-binding";
-
 // The headers that steer Auto Router, for its model alone: the pool (see AutoRouterPool), and the
 // chat as the router's session, so a turn's requests stay with one model and its prompt cache. An
 // empty pool is refused rather than sent, since it would leave the router nothing to pick.
@@ -927,21 +975,6 @@ function autoRouterHeaders(config: AiModelConfig, sessionAffinity?: string): Pro
   const header = "models" in pool ? "cf-aig-allowed-models" : "cf-aig-allowed-providers";
   return { ...headers, [header]: names.join(",") };
 }
-
-/**
- * `Ai#fetch` exists at runtime but @cloudflare/workers-types' `Ai` doesn't declare it, so the
- * binding is cast structurally to reach the passthrough.
- */
-type AiFetchBinding = {
-  fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
-};
-
-// pi drives the model's baseUrl, which already names the gateway route on the binding's host,
-// so the binding's fetch passes through unchanged -- no URL rewriting needed.
-function bindingFetch(binding: Ai): FetchFunction {
-  return (input, init) => (binding as unknown as AiFetchBinding).fetch(input, init);
-}
-
 // Platform free-tier path: route through the deployment's configured AI Gateway (platform-funded).
 // Used only for requests that are NOT billed to a connected user's account.
 function getModelViaGateway(
@@ -951,36 +984,28 @@ function getModelViaGateway(
   options: ModelRoutingOptions,
 ): ModelHandle {
   const metadata = buildMetadata(initiator, options.metadata);
-  const binding = gwConfig.binding;
+  const route = gwConfig.route();
   const gatewayAuthHeaders: ProviderHeaders = {
-    // pi's API impls recognize cf-aig-authorization and skip SDK auth; the
-    // null values suppress the SDKs' own auth headers so the gateway's
-    // server-managed provider keys apply.
-    "cf-aig-authorization":
-        `Bearer ${binding ? CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL : gwConfig.apiToken}`,
+    // pi's API impls explicitly recognize cf-aig-authorization and skip SDK auth; the null
+    // values suppress the SDKs' own auth headers so the gateway's server-managed provider keys
+    // apply.
+    "cf-aig-authorization": route.authorization,
     Authorization: null,
     "x-api-key": null,
     "x-goog-api-key": null,
     ...autoRouterHeaders(config, options.sessionAffinity),
   };
-  const gatewayBase =
-      `https://gateway.ai.cloudflare.com/v1/${gwConfig.accountId}`;
-  // Cost-log reads are same-account, so the binding arm applies whenever the
-  // binding transport is active (gwConfig.binding is unset when
-  // CF_AI_GATEWAY_USE_BINDING=false opts out).
+  // Cost-log reads are same-account, so the binding arm applies whenever the binding transport
+  // is active (gwConfig.binding is unset when CF_AI_GATEWAY_USE_BINDING=false opts out).
   const logRoute = (gateway: string): AiGatewayLogRoute => gwConfig.binding
       ? { gateway }
       : { gateway, accountId: gwConfig.accountId, apiToken: gwConfig.apiToken! };
 
   // Every provider -- Workers AI included -- rides the same gateway, with the same log route
-  // and attribution metadata. Binding-routed providers address it on the binding's host, which
-  // takes no account id (the binding channel carries identity); the paths are otherwise the
-  // same, so the model descriptors are built identically from either root.
+  // and attribution metadata (see AiGatewayConfig.route), so the model descriptors are built
+  // identically from either root.
   const gateway = gwConfig.gateway;
-  const gatewayUrl = binding
-      ? `https://workers-binding.ai/ai-gateway/gateways/${gateway}`
-      : `${gatewayBase}/${gateway}`;
-  const model = gatewayNativeModel(config, gatewayUrl);
+  const model = gatewayNativeModel(config, route.url);
   if (!model) {
     throw new Error(`Provider "${config.provider}" is not supported through AI Gateway.`);
   }
@@ -992,7 +1017,7 @@ function getModelViaGateway(
     // @google/genai derives from it before the request reaches AI Gateway.
     ...(config.provider === "google" ? { apiKey: "unused" } : {}),
     headers: gatewayAuthHeaders,
-    ...(binding ? { fetch: bindingFetch(binding) } : {}),
+    ...(route.binding ? { fetch: bindingFetch(route.binding) } : {}),
     gatewayMetadata: metadata,
     sessionAffinity: options.sessionAffinity,
     reasoning: config.reasoning,
@@ -1144,6 +1169,9 @@ function getModelDirect(config: AiModelConfig, sessionAffinity?: string): ModelH
       });
     case "cloudflare-auto-router":
       throw new Error("The Auto Router model runs only through an AI Gateway.");
+    case "semantyka":
+      // getModel() sends these to the deployment's endpoint before it picks a route.
+      throw new Error('Provider "semantyka" has no direct route.');
     default:
       config.provider satisfies never;
       throw new Error(`Unknown provider "${config.provider}".`);

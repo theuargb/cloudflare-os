@@ -619,10 +619,10 @@ describe("instantiating a blueprint", () => {
       // Its builders are told, but not those who may only use it: the id is a link to code
       // they cannot read.
       expect(summaries(impl, "build")).toEqual([
-        { id: gadget.id, type: "gadget", title: "Starter", commitId: head.oid, upstream },
+        { id: gadget.id, urlId: gadget.urlId, type: "gadget", title: "Starter", commitId: head.oid, upstream },
       ]);
       expect(summaries(impl, "use")).toEqual([
-        { id: gadget.id, type: "gadget", title: "Starter", commitId: head.oid },
+        { id: gadget.id, urlId: gadget.urlId, type: "gadget", title: "Starter", commitId: head.oid },
       ]);
     });
   });
@@ -1037,7 +1037,7 @@ async function propose(
 }
 
 function addChat(impl: any, id: number): void {
-  impl.storage.chatMeta.put({ id, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+  impl.storage.chatMeta.put({ id, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
 }
 
 /** A chat in which the owner has asked the agent for something. */

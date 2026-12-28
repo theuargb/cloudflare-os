@@ -54,6 +54,30 @@ describe('LiveWorkspace', () => {
     ])
   })
 
+  it('says how much the workspace stores, once it says so itself', () => {
+    const workspace = fakeWorkspace()
+    const changes: LiveWorkspaceFields[] = []
+    new LiveWorkspace(workspace.open, (fields) => changes.push(fields)).start()
+
+    workspace.latest().callback!(metadata())
+    workspace.latest().callback!(metadata({ storageBytes: 7_100_000_000 }))
+
+    expect(changes.map(({ storageBytes }) => storageBytes)).toEqual([undefined, 7_100_000_000])
+  })
+
+  it('says what the workspace’s address names it by, which it tells only whoever builds in it, and never as what the list shows', () => {
+    const workspace = fakeWorkspace()
+    const changes: LiveWorkspaceFields[] = []
+    const urlIds: string[] = []
+    new LiveWorkspace(workspace.open, (fields) => changes.push(fields), (urlId) => urlIds.push(urlId)).start()
+
+    workspace.latest().callback!(metadata({ role: 'use' }))
+    workspace.latest().callback!(metadata({ urlId: '0123456789abcdefABCDEF' }))
+
+    expect(urlIds).toEqual(['0123456789abcdefABCDEF'])
+    expect(changes.every((fields) => !('urlId' in fields))).toBe(true)
+  })
+
   it('connects again, once, with growing waits, after the workspace restarts', async () => {
     vi.useFakeTimers()
     const workspace = fakeWorkspace()
@@ -101,5 +125,11 @@ describe('sameLiveFields', () => {
     expect(sameLiveFields({ totalCost: 1 }, { totalCost: 1 })).toBe(true)
     expect(sameLiveFields({ totalCost: 1 }, { totalCost: 1.5 })).toBe(false)
     expect(sameLiveFields({}, { totalCost: 0.2 })).toBe(false)
+  })
+
+  it('sees how much the workspace stores change, and it starting to say', () => {
+    expect(sameLiveFields({ storageBytes: 7_400_000_000 }, { storageBytes: 7_400_000_000 })).toBe(true)
+    expect(sameLiveFields({ storageBytes: 7_400_000_000 }, { storageBytes: 7_500_000_000 })).toBe(false)
+    expect(sameLiveFields({}, { storageBytes: 7_000_000_000 })).toBe(false)
   })
 })

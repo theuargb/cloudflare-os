@@ -1,9 +1,9 @@
 import { RpcStub, RpcTarget, newHttpBatchRpcResponse, newWebSocketRpcSession, RpcSessionOptions } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import type { JWTPayload } from "jose";
-import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia } from '@gadgets/workshop-shared/api';
+import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, isUrlId, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia, type AdminAccessGrant, type FeedbackReportEntry, type FeedbackReportImage, type FeedbackReportInput, type OwnFeedbackReport, type OwnFeedbackReportPage, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import type { UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
-import type { OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UserPreferencesUpdate, UserPreferencesSubscriber, WorkspaceHooksSubscriber, WorkspaceSummarySubscriber, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
+import type { FrequentVisit, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UserPreferencesUpdate, UserPreferencesSubscriber, VisitTarget, WorkspaceHooksSubscriber, WorkspaceSummarySubscriber, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import { backendVersion, getServerConfig } from "./deployment-config.js";
 import { isDeploymentAdmin, isPasswordAuthEnabled, getAuthGatekeeperAllowlist } from "./auth/config.js";
 import { getAuthVendorBinding } from "./auth/auth-vendors.js";
@@ -16,16 +16,23 @@ import { deploymentOutputForBlueprint, listFormatOffers, readAdminConfig } from 
 // Re-export the optional-feature Durable Objects + entrypoints so they can be bound in wrangler.
 export { PendingLogin, LoginConnectCallbackImpl };
 import { GatekeeperUiFrame, GatekeeperUserSelection } from "@gadgets/workshop-shared/gatekeeper";
+import type { ActorContext } from "@gadgets/workshop-shared/gatekeeper";
+import { type AppSearchHit } from "@gadgets/workshop-shared/app-host";
+import type { GatekeeperAppNavigation, GatekeeperAppProfile, GatekeeperWork } from "@gadgets/workshop-shared/api";
 import { DecisionModelGatekeeper, LanguageModelGatekeeper } from "./ai-models";
 import { getGatewayModels } from "./ai-gateway.js";
 import { AdminSettings, AdminApiImpl } from "./admin-settings.js";
 import { blueprintContentKey, buildBlueprintArchiveStream, sanitizeBlueprintOutput, parseBlueprintArchive, randomBlueprintId } from "./blueprint-archive.js";
 import { BlueprintKvRecord, listFeaturedBlueprintsFromKv, readBlueprintKvRecord } from "./storage-schema/blueprints-kv.js";
-import { GatekeeperConnectCallbackImpl, GatekeeperUserSelectionExchangeImpl, normalizeUsername, UserDurableObject, CLOUDFLARE_VENDOR_ID } from "./user";
+import { readUrlId } from "./storage-schema/url-ids-kv.js";
+import { GatekeeperConnectCallbackImpl, GatekeeperUserSelectionExchangeImpl, UserDurableObject, CLOUDFLARE_VENDOR_ID } from "./user";
+import { normalizeUsername } from "@gadgets/workshop-shared/api";
 import { OverseerDurableObject, GatekeeperLoopback, CodeModeTailLoopback, AgentSpawnerGatekeeper, GatekeeperHookLoopback, GadgetTailLoopback, AgentSelfLoopback } from "./overseer";
 import { FetchLoopback } from "./fetch-loopback";
 import { UserDirectoryDurableObject } from "./user-directory.js";
 import { AdminAuditDurableObject } from "./admin-audit.js";
+import { FeedbackReportsDurableObject } from "./feedback-reports.js";
+import { feedbackReportsEnabled } from "./admin-access.js";
 import { RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { recordAnalytics } from "./analytics";
 import { handleClientErrorRequest } from "./client-errors.js";
@@ -37,6 +44,12 @@ import { deployServiceInstall, routerVersionTag } from "./deployment-updates.js"
 import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 import { deviceSessionCallback } from "./auth/device-session-callback.js";
 import { serveWorkshopPage } from "./ui-variant.js";
+import { signInTarget } from "./auth/sign-in-links.js";
+import { accessSignInState, addPasswordSignIn, linkAccessEmail } from "./auth/sign-in-flows.js";
+import type { AccessSignInState, AccountSignIns } from "@gadgets/workshop-shared/api";
+import { UI_LOCALE_PREFERENCE } from "@gadgets/workshop-shared/api";
+import type { VoiceSessionGrant } from "@gadgets/workshop-shared/api";
+import { startVoiceSession } from "./voice-session.js";
 
 const logger = createWorkshopLogger("workshop.server");
 
@@ -74,6 +87,9 @@ export { UserDirectoryDurableObject };
 // Re-export the deployment-wide admin audit log Durable Object.
 export { AdminAuditDurableObject };
 
+// Re-export the deployment-wide feedback report store Durable Object.
+export { FeedbackReportsDurableObject };
+
 // Re-export entrypoint types from user.ts.
 export { UserDurableObject, GatekeeperConnectCallbackImpl, GatekeeperUserSelectionExchangeImpl };
 
@@ -84,6 +100,16 @@ export { OverseerDurableObject, GatekeeperLoopback, GatekeeperHookLoopback,
 
 // Re-export the loopback that applies the workspace's fetch policy.
 export { FetchLoopback };
+export { ModelRunner } from "./model-runner.js";
+
+// Re-export the verifier the Workshop mints for its built-in connections' observers.
+export { KernelObserverVerifier } from "./observer-ledger";
+
+// Re-export the built-in admin connection's facet.
+export { AdminGatekeeper, AdminReportHookController } from "./admin-gatekeeper";
+
+// Re-export the service-binding entrypoint that streams chat attachments to modules.
+export { ChatAttachmentContent } from "./chat-attachment-content";
 
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
 type Env = Cloudflare.Env & {
@@ -109,7 +135,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   constructor(private ctx: ExecutionContext, private env: Env,
       userId: DurableObjectId,
       private abortSession: (reason: Error) => void,
-      private via: AdminVia,
+      private via: Exclude<AdminVia, "gatekeeper">,
       private accessSession?: { jwt: string; expiresAt: number }) {
     super();
 
@@ -141,6 +167,13 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   // have to worry about detecting when a stub has become broken.
   get #user(): DurableObjectStub<UserDurableObject> {
     return wrapDoStubForTelemetry(this.users.get(this.#userId));
+  }
+
+  // The deployment's feedback reports. A new stub for every request, as for the user DO. Refused
+  // `off` while the deployment takes none: every report method reaches the store through here.
+  get #feedbackReports(): DurableObjectStub<FeedbackReportsDurableObject> {
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    return this.ctx.exports.FeedbackReportsDurableObject.getByName("");
   }
 
   #isAdmin(): boolean {
@@ -177,6 +210,12 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   }
   hasPasswordLogin(): Promise<boolean> {
     return retryOnDoReset(() => this.#user.hasPasswordLogin());
+  }
+  getSignIns(): Promise<AccountSignIns> {
+    return retryOnDoReset(() => this.#user.getSignIns());
+  }
+  setPasswordSignIn(username: string, passwordHash: Uint8Array): Promise<void> {
+    return addPasswordSignIn(this.users, this.#userId.name!, username, passwordHash);
   }
   listModels(kind?: ModelKind): Promise<AiChatAuthorInfo[]> {
     return retryOnDoReset(() => this.#user.listModels(kind));
@@ -242,6 +281,14 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return this.#user.subscribeToPreferences(subscriber);
   }
 
+  recordVisit(target: VisitTarget): Promise<void> {
+    return retryOnDoReset(() => this.#user.recordVisit(target));
+  }
+
+  listFrequentVisits(limit?: number): Promise<FrequentVisit[]> {
+    return retryOnDoReset(() => this.#user.listFrequentVisits(limit));
+  }
+
   subscribeToUnreadState(scope: UnreadStateScope,
       subscriber: RpcStub<UnreadStateSubscriber>): Promise<RpcStub<{}>> {
     return this.#user.subscribeToUnreadState(scope, subscriber);
@@ -266,6 +313,12 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   }
   completeOnboarding(): Promise<void> {
     return this.#user.completeOnboarding();
+  }
+  getUiPreferences(): Promise<Record<string, string>> {
+    return retryOnDoReset(() => this.#user.getUiPreferences());
+  }
+  setUiPreference(key: string, value: string | null): Promise<void> {
+    return this.#user.setUiPreference(key, value);
   }
 
   getCloudflareUsage(): Promise<CloudflareUsageInfo> {
@@ -307,6 +360,10 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return new Uint8Array(result);
   }
 
+  startVoiceSession(language: string): Promise<VoiceSessionGrant> {
+    return startVoiceSession(this.env, this.#userId, language);
+  }
+
   async getAiConfig(): Promise<AiGatewayInfo> {
     let models = await getGatewayModels(this.env);
     if (models) {
@@ -325,11 +382,24 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return resolveUiFeatureFlags(this.env, this.#userId.name!);
   }
 
+  // `id` names a workspace by its id or its url id, or, with `gadget`, one gadget by its url id
+  // (see openGadget()). URL_IDS says which workspace a url id leads to, and that workspace
+  // whether it names anything there.
   async #openWorkspaceInternal(id: string, shareKey?: string,
-                            configureObservers?: RpcStub<ObserverConfigCallback>)
+                            configureObservers?: RpcStub<ObserverConfigCallback>,
+                            gadget = false)
       : Promise<NativeRpcStub<Overseer>> {
     let userId = this.#userId.toString();
     let profileId = this.#userId.name!;
+    let named: {workspace: string} | {gadget: string} | undefined;
+    if (gadget || isUrlId(id)) {
+      named = gadget ? {gadget: id} : {workspace: id};
+      let workspaceId = isUrlId(id) ? await readUrlId(this.env, id) : null;
+      if (!workspaceId) {
+        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+      }
+      id = workspaceId;
+    }
     let overseerId;
     try {
       overseerId = this.overseers.idFromString(id);
@@ -364,7 +434,8 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
 
     let result;
     try {
-      result = await overseer.open(userId, profileId, notifyClosed, shareKey, configureObservers);
+      result = await overseer.open(
+          userId, profileId, notifyClosed, shareKey, configureObservers, named);
     } catch (err) {
       // A denial proves this user's listing for the workspace is stale: revocation tries to drop it
       // (refreshAffectedCollaboratorListings), but that push is best-effort. Only catches entries
@@ -384,6 +455,11 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     // @ts-expect-error Cap'n Web RPC stubs and native RPC stubs are compatible but the type
     //     system doesn't know this.
     return this.#openWorkspaceInternal(id, shareKey, configureObservers);
+  }
+
+  async openGadget(gadgetUrlId: string, shareKey?: string): Promise<RpcStub<Overseer>> {
+    // @ts-expect-error As for openWorkspace().
+    return this.#openWorkspaceInternal(gadgetUrlId, shareKey, undefined, true);
   }
 
   async newWorkspace(): Promise<RpcStub<Overseer>> {
@@ -701,16 +777,26 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   // vendor id, e.g. "context"), so each app is hosted at /gatekeepers/<vendorId>. UI-providing
   // accounts are auto-provisioned singletons (one per vendor), so the vendor id identifies them.
   async listGatekeeperApps(): Promise<GatekeeperAppInfo[]> {
-    // listProvidedAccounts provisions auto-provisioned accounts first (idempotent), so their apps
-    // appear in the nav even before the user opens a gadget — in a single round trip.
-    let accounts = await this.#user.listProvidedAccounts(true);
-    return accounts
-        .filter((account: (typeof accounts)[number]) => account.description.providesUi)
-        .map((account: (typeof accounts)[number]) => ({
-          id: account.vendorId,
-          title: account.description.providesUi!.title,
-          icon: account.description.providesUi!.icon,
-        }));
+    // The user DO provisions auto-provisioned accounts first (idempotent), so their apps appear in
+    // the nav even before the user opens a gadget — in a single round trip — and sorts them by
+    // their vendor's group and order.
+    return this.#user.listGatekeeperApps();
+  }
+
+  async listAppNavigation(): Promise<GatekeeperAppNavigation[]> {
+    return this.#user.listAppNavigation(await this.#appUiContext());
+  }
+
+  async searchApp(appId: string, query: string): Promise<AppSearchHit[]> {
+    return this.#user.searchApp(await this.#appUiContext(), appId, query);
+  }
+
+  async getWork(): Promise<GatekeeperWork[]> {
+    return this.#user.getWork(await this.#appUiContext());
+  }
+
+  async getAppProfiles(): Promise<GatekeeperAppProfile[]> {
+    return this.#user.getAppProfiles(await this.#appUiContext());
   }
 
   async getGatekeeperApp(vendorId: string): Promise<GatekeeperUiFrame | null> {
@@ -720,8 +806,27 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     let accounts = await user.listProvidedAccounts(true, vendorId);
     let app = accounts.find(account => account.vendorId === vendorId && account.description.providesUi);
     if (!app) return null;
-    // isAdmin is supplied fresh per open so admin-gated features reflect the user's current status.
-    return user.startAccountAppUi(app.accountId, { isAdmin: this.#isAdmin() });
+    return user.startAccountAppUi(app.accountId, await this.#appUiContext());
+  }
+
+  // The actor and current authority are supplied fresh on every open. The actor id is the canonical
+  // login identity (username or Access email), the same id agent sessions carry.
+  async #appUiContext(): Promise<ActorContext> {
+    let actorId = this.#userId.name;
+    if (!actorId) throw new Error("The authenticated user has no canonical identity.");
+    let [profile, formerActorIds, preferences] = await Promise.all([
+      retryOnDoReset(() => this.#user.whoamiIfExists()),
+      retryOnDoReset(() => this.#user.mergedAccountIds()),
+      retryOnDoReset(() => this.#user.getUiPreferences()),
+    ]);
+    let locale = preferences[UI_LOCALE_PREFERENCE];
+    return {
+      actorId,
+      ...(formerActorIds.length ? {formerActorIds} : {}),
+      actor: {displayName: profile?.name || actorId},
+      isAdmin: this.#isAdmin(),
+      ...(locale ? {locale} : {}),
+    };
   }
 
   async createGatekeeperUserSelection(
@@ -732,6 +837,88 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     let app = accounts.find(account => account.vendorId === vendorId && account.description.providesUi);
     if (!app) throw new Error("No such app.");
     return selector.createGatekeeperUserSelection(app.accountId, selectedUserId);
+  }
+
+  // --- Feedback reports ---
+  //
+  // The reporter is always the session's user, by the profile their account gives (whoami()),
+  // never an argument: its id is what the store keeps a report under. The store decides who
+  // reads what, and holds the images: this Worker reads no byte of an image either way.
+
+  async submitFeedbackReport(report: FeedbackReportInput): Promise<OwnFeedbackReport> {
+    // Before the workspace is asked about the report, which #feedbackReports would refuse after.
+    if (!feedbackReportsEnabled(this.env)) throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.off);
+    let owner = false;
+    let { workspaceId, chatId, gadgetId } = report.context ?? {};
+    if (workspaceId !== undefined) {
+      let id: DurableObjectId;
+      try {
+        id = this.overseers.idFromString(workspaceId);
+      } catch {
+        throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.contextNotFound);
+      }
+      // The workspace says whether the reporter can open what the report names, and whether
+      // they own it: neither is taken on the client's word.
+      ({ owner } = await this.overseers.get(id).feedbackReportContext(
+          this.#userId.toString(), { chatId, gadgetId }));
+      // Kept as the workspace names itself, which is what a grant given with the report names.
+      report = { ...report, context: { ...report.context, workspaceId: id.toString() } };
+    }
+    return await this.#feedbackReports.submit(await this.whoami(), report, owner);
+  }
+
+  async addFeedbackReportImage(reportId: string, image: ReadableStream<Uint8Array>,
+      byteLength: number): Promise<FeedbackReportImage> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.addImage(id, reportId, image, byteLength);
+  }
+
+  async listFeedbackReports(cursor?: string): Promise<OwnFeedbackReportPage> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.listOwn(id, cursor);
+  }
+
+  async getFeedbackReport(reportId: string)
+      : Promise<OwnFeedbackReport & { entries: FeedbackReportEntry[] }> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.getOwn(id, reportId);
+  }
+
+  async readFeedbackReportImage(reportId: string, imageId: string)
+      : Promise<ReadableStream<Uint8Array>> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.readOwnImage(id, reportId, imageId);
+  }
+
+  async replyToFeedbackReport(reportId: string, text: string): Promise<FeedbackReportEntry> {
+    return await this.#feedbackReports.reply(await this.whoami(), reportId, text);
+  }
+
+  async getUnseenFeedbackReportCount(): Promise<number> {
+    let { id } = await this.whoami();
+    return await this.#feedbackReports.unseenCount(id);
+  }
+
+  async markFeedbackReportSeen(reportId: string): Promise<void> {
+    let { id } = await this.whoami();
+    await this.#feedbackReports.markSeen(id, reportId);
+  }
+
+  // --- Admin access grants ---
+  //
+  // The caller's own account-wide grant, kept by their user object. Any user may give one: these
+  // check no admin status.
+
+  getAccountAdminGrant(): Promise<AdminAccessGrant | null> {
+    return retryOnDoReset(() => this.#user.getAccountAdminGrant());
+  }
+
+  grantAccountAdminAccess(options?: { reportId?: string }): Promise<AdminAccessGrant> {
+    return this.#user.grantAccountAdminAccess(options?.reportId);
+  }
+
+  revokeAccountAdminAccess(): Promise<void> {
+    return this.#user.revokeAccountAdminAccess();
   }
 
   // --- Deployment admin ---
@@ -747,7 +934,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     let adminUserId = this.#userId.name!;
     // @ts-expect-error Cap'n Web RPC stubs and native RPC targets are compatible but the type
     //     system doesn't know this.
-    return new AdminApiImpl(this.ctx, this.env, adminUserId, this.via);
+    return new AdminApiImpl(this.ctx, this.env, adminUserId, {via: this.via});
   }
 }
 
@@ -791,7 +978,7 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
       private abortSession: (reason: Error) => void,
       private accessSession: { payload: JWTPayload; jwt: string } | undefined,
       private cliAdminsOnly: boolean,
-      private via: AdminVia) {
+      private via: Exclude<AdminVia, "gatekeeper">) {
     super();
     this.users = this.ctx.exports.UserDurableObject;
   }
@@ -882,7 +1069,9 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
     }
 
     let email = this.accessSession.payload.email as string;
-    let userId = this.users.idFromName(email);
+    // A linked email opens the account it links to (auth/sign-in-links.ts).
+    let accountId = (await signInTarget(this.users, email)) ?? email;
+    let userId = this.users.idFromName(accountId);
     this.#limitCli(userId);
     let signupsEnabled = (await readAdminConfig(this.env)).signupsEnabled;
     let accountCreated =
@@ -894,13 +1083,39 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
         source: "cf_access",
       });
     }
+    return this.#accessSessionFor(userId);
+  }
+
+  // The session of an Access sign-in that has reached its account `userId`.
+  #accessSessionFor(userId: DurableObjectId): AuthenticatedApi {
+    let accessSession = this.accessSession!;
     recordAnalytics(this.ctx, this.env, {
       event_name: "user_authenticated",
       user_id: userId.toString(),
       source: "cf_access",
     });
     return new AuthenticatedApiImpl(this.ctx, this.env, userId, this.abortSession, this.via,
-        { jwt: this.accessSession.jwt, expiresAt: (this.accessSession.payload.exp ?? 0) * 1000 });
+        { jwt: accessSession.jwt, expiresAt: (accessSession.payload.exp ?? 0) * 1000 });
+  }
+
+  async getAccessSignInState(): Promise<AccessSignInState> {
+    if (!this.accessSession) throw createAuthError(AUTH_ERROR_CODES.notAuthenticatedWithAccess);
+    this.#limitCli();
+    let signupsEnabled = (await readAdminConfig(this.env)).signupsEnabled;
+    return accessSignInState(this.users, this.ctx.exports.UserDirectoryDurableObject,
+        this.accessSession.payload.email as string, signupsEnabled);
+  }
+
+  async linkAccessToPasswordAccount(username: string, passwordHash: Uint8Array)
+      : Promise<AuthenticatedApi> {
+    if (!this.accessSession) throw createAuthError(AUTH_ERROR_CODES.notAuthenticatedWithAccess);
+    this.#limitCli();
+    let email = this.accessSession.payload.email as string;
+    let accountId = await linkAccessEmail(this.users, email, username, passwordHash);
+    let userId = this.users.idFromName(accountId);
+    this.#limitCli(userId);
+    await this.users.get(userId).authenticateFromCfAccess(email, false);
+    return this.#accessSessionFor(userId);
   }
 
   async login(username: string, passwordHash: Uint8Array): Promise<string | null> {
@@ -913,8 +1128,11 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
 
     username = normalizeUsername(username);
 
-    let id = this.users.idFromName(username);
-    let token = await this.users.get(id).login(passwordHash);
+    // A linked username (an Access account's password sign-in) opens the account it links to.
+    let accountId = await signInTarget(this.users, username);
+    if (accountId === null) return null;
+    let id = this.users.idFromName(accountId);
+    let token = await this.users.get(id).login(username, passwordHash);
     if (!token) return null;
 
     recordAnalytics(this.ctx, this.env, {
@@ -923,7 +1141,7 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
       source: "password",
     });
 
-    return `${username}:${token}`;
+    return `${accountId}:${token}`;
   }
 
   async createAccount(username: string, displayName: string, passwordHash: Uint8Array)
@@ -1043,7 +1261,8 @@ export default {
             headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
           });
         }
-        expectedUserDoId = ctx.exports.UserDurableObject.idFromName(payload.email).toString();
+        let accountId = (await signInTarget(ctx.exports.UserDurableObject, payload.email)) ?? payload.email;
+        expectedUserDoId = ctx.exports.UserDurableObject.idFromName(accountId).toString();
       }
       return deviceSessionCallback(req, async (userDoId, state, ticket) => {
         let id: DurableObjectId;
@@ -1143,7 +1362,21 @@ type ExtendedRpcSessionOptions = RpcSessionOptions & {
 async function newWorkersRpcResponse(
     request: Request, localMain: any, options?: ExtendedRpcSessionOptions) {
   if (request.method === "POST") {
-    let response = await newHttpBatchRpcResponse(request, localMain, options);
+    let response: Response;
+    try {
+      response = await newHttpBatchRpcResponse(request, localMain, options);
+    } catch (e) {
+      // Capnweb rejects a body that is not an RPC message (e.g. a GraphQL introspection probe).
+      // That is a client error, not a Worker failure: answer 400 without echoing the body.
+      if (e instanceof Error && e.message.startsWith("bad RPC message")) {
+        logger.warn("rejected a malformed RPC request", { event: "rpc.malformed" });
+        return Response.json({ error: "Bad request: not a valid RPC message." }, {
+          status: 400,
+          headers: { "Access-Control-Allow-Origin": "*" },
+        });
+      }
+      throw e;
+    }
     // Since we're exposing the same API over WebSocket, too, and WebSocket always allows
     // cross-origin requests, the API necessarily must be safe for cross-origin use (e.g. because
     // it uses in-band authorization, as recommended in the readme). So, we might as well allow
